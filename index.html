@@ -830,9 +830,9 @@
               <div class="field">
                 <label for="ai-provider-select">Provider</label>
                 <select id="ai-provider-select" class="input">
+                  <option value="openrouter" selected>OpenRouter (DeepSeek)</option>
                   <option value="anthropic">Anthropic (Claude)</option>
                   <option value="gemini">Google (Gemini)</option>
-                  <option value="openrouter">OpenRouter (DeepSeek)</option>
                 </select>
               </div>
               <div class="field">
@@ -840,9 +840,9 @@
                 <select id="ai-model-select" class="input"></select>
               </div>
               <div class="field">
-                <label for="ai-api-key-input">API key (<span id="ai-key-provider-label">Anthropic</span>)</label>
+                <label for="ai-api-key-input">API key (<span id="ai-key-provider-label">OpenRouter</span>)</label>
                 <div class="key-input-row">
-                  <input id="ai-api-key-input" class="input mono" type="password" name="bayscope_api_token" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" placeholder="Paste your API key" />
+                  <input id="ai-api-key-input" class="input mono" type="password" name="bayscope_api_token" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" placeholder="Paste your OpenRouter API key (sk-or-…)" />
                   <button id="ai-toggle-key-btn" class="btn btn-subtle btn-sm" type="button">Show</button>
                 </div>
                 <span id="ai-key-saved-status" class="field-hint"></span>
