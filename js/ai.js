@@ -83,9 +83,171 @@ function getKeyStorageSlot(provider) {
   return KEY_ANTHROPIC;
 }
 
+const IDB_NAME = 'bayscope_ai_store_v1';
+const IDB_STORE = 'kv';
+
+function safeLocalSet(key, val) {
+  try {
+    localStorage.setItem(key, val);
+    return localStorage.getItem(key) === val;
+  } catch {
+    // If partial CSV snapshot filled localStorage quota, evict it and retry once
+    try {
+      localStorage.removeItem('bayscope_last_partial_csv_v1');
+      localStorage.setItem(key, val);
+      return localStorage.getItem(key) === val;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function safeLocalRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
+}
+
+function openAiIdb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet(key, value) {
+  const db = await openAiIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve(false);
+    }
+  });
+}
+
+async function idbDelete(key) {
+  const db = await openAiIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+async function idbGetAll() {
+  const db = await openAiIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const out = {};
+      const req = store.openCursor();
+      req.onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (cursor) {
+          out[cursor.key] = cursor.value;
+          cursor.continue();
+        } else {
+          db.close();
+          resolve(out);
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve(null);
+    }
+  });
+}
+
+export async function hydrateAiConfigFromIdb() {
+  const dump = await idbGetAll();
+  if (!dump) return false;
+  let restored = false;
+  const slots = [
+    KEY_PROVIDER,
+    KEY_MODEL,
+    KEY_CUSTOM_MODEL,
+    KEY_ANTHROPIC,
+    KEY_GEMINI,
+    KEY_OPENROUTER,
+    KEY_PRIVACY_ACK,
+  ];
+  for (const k of slots) {
+    const idbVal = dump[k];
+    const lsVal = typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null;
+    if (idbVal && !lsVal) {
+      safeLocalSet(k, String(idbVal));
+      restored = true;
+    }
+  }
+  return restored;
+}
+
 export function loadAiConfig() {
+  const keys = {
+    anthropic: sanitizeApiKey(localStorage.getItem(KEY_ANTHROPIC) || ''),
+    gemini: sanitizeApiKey(localStorage.getItem(KEY_GEMINI) || ''),
+    openrouter: sanitizeApiKey(localStorage.getItem(KEY_OPENROUTER) || ''),
+  };
+
   const providerRaw = localStorage.getItem(KEY_PROVIDER);
-  const provider = providerRaw && AI_PROVIDERS[providerRaw] ? providerRaw : 'anthropic';
+  let provider = providerRaw && AI_PROVIDERS[providerRaw] ? providerRaw : null;
+
+  // If no provider was explicitly stored, or the stored provider has no key while another provider DOES have a saved key,
+  // auto-select the provider that has a saved key so the user never sees a false "No key saved" state.
+  if (!provider || !keys[provider]) {
+    const providerWithKey = ['openrouter', 'anthropic', 'gemini'].find((p) => Boolean(keys[p]));
+    if (providerWithKey && (!provider || !providerRaw)) {
+      provider = providerWithKey;
+    }
+  }
+  if (!provider) provider = 'openrouter';
+
   const provMeta = AI_PROVIDERS[provider];
   const savedModel = localStorage.getItem(KEY_MODEL);
   const model = provMeta.models.some((m) => m.id === savedModel) ? savedModel : provMeta.defaultModel;
@@ -95,25 +257,28 @@ export function loadAiConfig() {
     provider,
     model,
     customModel,
-    keys: {
-      anthropic: sanitizeApiKey(localStorage.getItem(KEY_ANTHROPIC) || ''),
-      gemini: sanitizeApiKey(localStorage.getItem(KEY_GEMINI) || ''),
-      openrouter: sanitizeApiKey(localStorage.getItem(KEY_OPENROUTER) || ''),
-    },
+    keys,
     privacyAck: localStorage.getItem(KEY_PRIVACY_ACK) === '1',
   };
 }
 
 export function saveAiProviderAndModel(provider, model, customModel = undefined) {
-  const validProvider = AI_PROVIDERS[provider] ? provider : 'anthropic';
+  const validProvider = AI_PROVIDERS[provider] ? provider : 'openrouter';
   const provMeta = AI_PROVIDERS[validProvider];
   const validModel = provMeta.models.some((m) => m.id === model) ? model : provMeta.defaultModel;
-  localStorage.setItem(KEY_PROVIDER, validProvider);
-  localStorage.setItem(KEY_MODEL, validModel);
+  safeLocalSet(KEY_PROVIDER, validProvider);
+  safeLocalSet(KEY_MODEL, validModel);
+  idbSet(KEY_PROVIDER, validProvider);
+  idbSet(KEY_MODEL, validModel);
   if (customModel !== undefined) {
     const cleanCustom = String(customModel || '').trim();
-    if (cleanCustom) localStorage.setItem(KEY_CUSTOM_MODEL, cleanCustom);
-    else localStorage.removeItem(KEY_CUSTOM_MODEL);
+    if (cleanCustom) {
+      safeLocalSet(KEY_CUSTOM_MODEL, cleanCustom);
+      idbSet(KEY_CUSTOM_MODEL, cleanCustom);
+    } else {
+      safeLocalRemove(KEY_CUSTOM_MODEL);
+      idbDelete(KEY_CUSTOM_MODEL);
+    }
   }
   return {
     provider: validProvider,
@@ -126,11 +291,11 @@ export function saveAiKey(provider, keyStr) {
   const cleaned = sanitizeApiKey(keyStr);
   const storageKey = getKeyStorageSlot(provider);
   if (cleaned) {
-    localStorage.setItem(storageKey, cleaned);
-  } else {
-    localStorage.removeItem(storageKey);
+    const persisted = safeLocalSet(storageKey, cleaned);
+    idbSet(storageKey, cleaned);
+    return { key: cleaned, persisted };
   }
-  return cleaned;
+  return { key: '', persisted: true };
 }
 
 // Build a hash-fragment pairing link (#pair_ai=...) so the API key never leaves the browser in HTTP requests
@@ -147,7 +312,7 @@ export function buildAiPairingUrl({ baseUrl, provider, model, apiKey }) {
   return `${cleanBase}#pair_ai=${params.toString()}`;
 }
 
-// Check URL hash on startup for #pair_ai=..., import key & provider into localStorage, and scrub URL bar immediately
+// Check URL hash on startup for #pair_ai=..., import key & provider into localStorage + IndexedDB, and scrub URL bar immediately
 export function consumeAiPairingHash() {
   if (typeof window === 'undefined' || !window.location.hash) return null;
   const rawHash = window.location.hash.replace(/^#/, '');
@@ -185,21 +350,30 @@ export function consumeAiPairingHash() {
 }
 
 export function clearAiKey(provider) {
-  localStorage.removeItem(getKeyStorageSlot(provider));
+  const storageKey = getKeyStorageSlot(provider);
+  safeLocalRemove(storageKey);
+  idbDelete(storageKey);
 }
 
 export function setPrivacyAck() {
-  localStorage.setItem(KEY_PRIVACY_ACK, '1');
+  safeLocalSet(KEY_PRIVACY_ACK, '1');
+  idbSet(KEY_PRIVACY_ACK, '1');
 }
 
 export function clearAllAiStorage() {
-  localStorage.removeItem(KEY_PROVIDER);
-  localStorage.removeItem(KEY_MODEL);
-  localStorage.removeItem(KEY_CUSTOM_MODEL);
-  localStorage.removeItem(KEY_ANTHROPIC);
-  localStorage.removeItem(KEY_GEMINI);
-  localStorage.removeItem(KEY_OPENROUTER);
-  localStorage.removeItem(KEY_PRIVACY_ACK);
+  const slots = [
+    KEY_PROVIDER,
+    KEY_MODEL,
+    KEY_CUSTOM_MODEL,
+    KEY_ANTHROPIC,
+    KEY_GEMINI,
+    KEY_OPENROUTER,
+    KEY_PRIVACY_ACK,
+  ];
+  for (const k of slots) {
+    safeLocalRemove(k);
+    idbDelete(k);
+  }
 }
 
 export function getModelDisplayName(provider, modelId) {

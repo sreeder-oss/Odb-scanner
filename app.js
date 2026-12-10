@@ -65,6 +65,7 @@ import {
   consumeAiPairingHash,
   detectProviderFromKey,
   getModelDisplayName,
+  hydrateAiConfigFromIdb,
   loadAiConfig,
   sanitizeApiKey,
   saveAiKey,
@@ -4186,6 +4187,15 @@ function bindEvents() {
     let prov = state.aiConfig.provider;
     let autoSwitched = false;
 
+    // Never silently wipe an already-saved key when input is empty (e.g., browser autofill blanking).
+    // Users must tap "Clear key" explicitly to remove a saved key.
+    if (!val) {
+      if (showFeedback) {
+        showToast('Paste an API key first, or tap "Clear key" to remove a saved key.', 'warn');
+      }
+      return { prov, val: state.aiConfig.keys[prov] || '' };
+    }
+
     // Auto-detect provider from key prefix so pasting sk-or-... while Anthropic is selected never 401-rejects!
     const detectedProv = detectProviderFromKey(val);
     if (detectedProv && detectedProv !== prov) {
@@ -4196,23 +4206,21 @@ function bindEvents() {
       autoSwitched = true;
     }
 
-    saveAiKey(prov, val);
-    state.aiConfig.keys[prov] = val;
+    const saveRes = saveAiKey(prov, val);
+    state.aiConfig.keys[prov] = saveRes.key;
     if (val && navigator.storage?.persist) {
       navigator.storage.persist().catch(() => {});
     }
     renderAiSettings();
     renderAiChatView();
-    if (autoSwitched) {
-      showToast(`Detected ${AI_PROVIDERS[prov].label} key — switched provider automatically`, 'ok');
+    if (!saveRes.persisted) {
+      showToast('Browser blocked localStorage (Private/Incognito mode?) — key saved to IndexedDB backup only.', 'warn');
+    } else if (autoSwitched) {
+      showToast(`Detected ${AI_PROVIDERS[prov].label} key — switched provider & saved`, 'ok');
     } else if (showFeedback) {
-      if (val) {
-        showToast(`Saved ${AI_PROVIDERS[prov].label} API key in this browser`, 'ok');
-      } else {
-        showToast(`Cleared empty ${AI_PROVIDERS[prov].label} API key`, 'warn');
-      }
+      showToast(`Saved ${AI_PROVIDERS[prov].label} API key in this browser ✓`, 'ok');
     }
-    return { prov, val };
+    return { prov, val: saveRes.key };
   };
 
   $('ai-api-key-input').addEventListener('input', () => persistActiveKeyFromInput({ showFeedback: false }));
@@ -4360,10 +4368,15 @@ function renderAiSettings() {
   if (statusEl) {
     if (savedKey) {
       const tail = savedKey.length >= 4 ? `…${savedKey.slice(-4)}` : 'saved';
-      statusEl.textContent = `Saved in this browser ✓ (${tail})`;
+      statusEl.textContent = `Saved in this browser (localStorage + IndexedDB) ✓ (${tail})`;
       statusEl.className = 'field-hint hint-ok';
     } else {
-      statusEl.textContent = `No ${provLabel} key saved in this browser yet.`;
+      const otherSaved = Object.entries(keys)
+        .filter(([p, k]) => p !== provider && Boolean(k))
+        .map(([p]) => AI_PROVIDERS[p]?.label || p);
+      statusEl.textContent = otherSaved.length
+        ? `No ${provLabel} key saved yet — note: saved key found under ${otherSaved.join(', ')}.`
+        : `No ${provLabel} key saved in this browser yet.`;
       statusEl.className = 'field-hint';
     }
   }
@@ -4564,6 +4577,15 @@ function init() {
   if (pairedFromQr) {
     switchView('ai');
     showToast(`Paired & saved ${pairedFromQr.providerLabel} key on this device!`, 'ok');
+  } else {
+    // Recover saved API keys from IndexedDB backup if localStorage was cleared/evicted
+    hydrateAiConfigFromIdb().then((restored) => {
+      if (restored) {
+        state.aiConfig = loadAiConfig();
+        renderAiSettings();
+        renderAiChatView();
+      }
+    }).catch(() => {});
   }
 
   // Listen for hashchange too in case user opens a pairing link in an already-open tab
