@@ -8,8 +8,11 @@ export const AI_PROVIDERS = {
   anthropic: {
     id: 'anthropic',
     label: 'Anthropic (Claude)',
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: 'claude-sonnet-4-5',
     models: [
+      { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+      { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
+      { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku' },
       { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
       { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
       { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
@@ -18,8 +21,11 @@ export const AI_PROVIDERS = {
   gemini: {
     id: 'gemini',
     label: 'Google (Gemini)',
-    defaultModel: 'gemini-4-flash',
+    defaultModel: 'gemini-2.5-flash',
     models: [
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
       { id: 'gemini-4-flash', label: 'Gemini 4 Flash' },
       { id: 'gemini-4-pro', label: 'Gemini 4 Pro' },
     ],
@@ -32,6 +38,7 @@ export const AI_PROVIDERS = {
       { id: 'deepseek/deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash (1017)' },
       { id: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
       { id: 'deepseek/deepseek-chat', label: 'DeepSeek Chat (V3)' },
+      { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1' },
     ],
   },
 };
@@ -41,6 +48,7 @@ export const SYSTEM_PROMPT_BASE =
 
 const KEY_PROVIDER = 'bayscope_ai_provider_v1';
 const KEY_MODEL = 'bayscope_ai_model_v1';
+const KEY_CUSTOM_MODEL = 'bayscope_ai_custom_model_v1';
 const KEY_ANTHROPIC = 'bayscope_ai_key_anthropic_v1';
 const KEY_GEMINI = 'bayscope_ai_key_gemini_v1';
 const KEY_OPENROUTER = 'bayscope_ai_key_openrouter_v1';
@@ -81,10 +89,12 @@ export function loadAiConfig() {
   const provMeta = AI_PROVIDERS[provider];
   const savedModel = localStorage.getItem(KEY_MODEL);
   const model = provMeta.models.some((m) => m.id === savedModel) ? savedModel : provMeta.defaultModel;
+  const customModel = String(localStorage.getItem(KEY_CUSTOM_MODEL) || '').trim();
 
   return {
     provider,
     model,
+    customModel,
     keys: {
       anthropic: sanitizeApiKey(localStorage.getItem(KEY_ANTHROPIC) || ''),
       gemini: sanitizeApiKey(localStorage.getItem(KEY_GEMINI) || ''),
@@ -94,13 +104,22 @@ export function loadAiConfig() {
   };
 }
 
-export function saveAiProviderAndModel(provider, model) {
+export function saveAiProviderAndModel(provider, model, customModel = undefined) {
   const validProvider = AI_PROVIDERS[provider] ? provider : 'anthropic';
   const provMeta = AI_PROVIDERS[validProvider];
   const validModel = provMeta.models.some((m) => m.id === model) ? model : provMeta.defaultModel;
   localStorage.setItem(KEY_PROVIDER, validProvider);
   localStorage.setItem(KEY_MODEL, validModel);
-  return { provider: validProvider, model: validModel };
+  if (customModel !== undefined) {
+    const cleanCustom = String(customModel || '').trim();
+    if (cleanCustom) localStorage.setItem(KEY_CUSTOM_MODEL, cleanCustom);
+    else localStorage.removeItem(KEY_CUSTOM_MODEL);
+  }
+  return {
+    provider: validProvider,
+    model: validModel,
+    customModel: String(localStorage.getItem(KEY_CUSTOM_MODEL) || '').trim(),
+  };
 }
 
 export function saveAiKey(provider, keyStr) {
@@ -150,12 +169,17 @@ export function consumeAiPairingHash() {
 
   if (!rawKey) return null;
 
-  const saved = saveAiProviderAndModel(validProv, requestedModel);
+  const isPresetModel = AI_PROVIDERS[validProv].models.some((m) => m.id === requestedModel);
+  const saved = saveAiProviderAndModel(
+    validProv,
+    isPresetModel ? requestedModel : AI_PROVIDERS[validProv].defaultModel,
+    isPresetModel ? '' : requestedModel
+  );
   saveAiKey(saved.provider, rawKey);
   setPrivacyAck();
   return {
     provider: saved.provider,
-    model: saved.model,
+    model: saved.customModel || saved.model,
     providerLabel: AI_PROVIDERS[saved.provider].label,
   };
 }
@@ -171,6 +195,7 @@ export function setPrivacyAck() {
 export function clearAllAiStorage() {
   localStorage.removeItem(KEY_PROVIDER);
   localStorage.removeItem(KEY_MODEL);
+  localStorage.removeItem(KEY_CUSTOM_MODEL);
   localStorage.removeItem(KEY_ANTHROPIC);
   localStorage.removeItem(KEY_GEMINI);
   localStorage.removeItem(KEY_OPENROUTER);

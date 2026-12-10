@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page Not Found — BayScope OBD-II</title>
+  <meta name="theme-color" content="#090c12" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    .not-found-wrap {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .not-found-card {
+      max-width: 480px;
+      width: 100%;
+      display: grid;
+      gap: 14px;
+    }
+    .not-found-code {
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <main class="not-found-wrap">
+    <section class="panel not-found-card">
+      <div class="not-found-code">HTTP 404 · NO DATA</div>
+      <h1>Route not found on this ECU</h1>
+      <p class="subtext">The page you requested does not exist on BayScope OBD-II. Return to the main diagnostic dashboard to connect your adapter or run the simulator.</p>
+      <div class="inline-actions">
+        <a href="./" class="btn btn-primary">Return to BayScope</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

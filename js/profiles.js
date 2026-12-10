@@ -171,14 +171,14 @@ export const SCAN_PRESETS = [
     id: 'catalyst',
     name: 'Catalyst / emissions',
     category: 'code',
-    blurb: 'Compares upstream vs. downstream O2 sensors, wideband lambda, catalyst temp, and STFT B1 (P0420/P0430).',
-    pids: ['0114', '0115', '0124', '0125', '013C', '0106'],
+    blurb: 'Compares Bank 1 vs. Bank 2 O2 sensors, wideband lambda, catalyst temp, STFT, and LTFT (P0420/P0430/P0409).',
+    pids: ['0115', '0124', '0106', '0107', '013C', '0119', '0108', '0109'],
     driveScript: [
       'Warm engine fully until catalyst reaches >400 °C.',
-      'Hold steady 45–55 mph cruise for 2 minutes so downstream O2 (B1S2) settles.',
+      'Hold steady 45–55 mph cruise for 2 minutes so downstream O2 (B1S2 / B2S2) settles.',
     ],
     analysisPrompt:
-      'Catalyst & emissions diagnostic log. Compare upstream vs downstream O2 activity, wideband lambda, catalyst temperatures, and fuel trims to evaluate catalyst efficiency vs exhaust/O2 sensor faults.',
+      'Catalyst & emissions diagnostic log. Compare upstream vs downstream O2 activity, wideband lambda, catalyst temperatures, and Bank 1 vs Bank 2 STFT/LTFT fuel trims to evaluate catalyst efficiency vs exhaust/O2 sensor faults.',
   },
   {
     id: 'economy',

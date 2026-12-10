@@ -91,6 +91,7 @@ const state = {
   pidMap: new Map(),
 
   settings: {
+    theme: 'dark', // 'dark' | 'daylight'
     useImperial: false,
     wakeLockEnabled: true,
     txDelayMs: 150,
@@ -140,6 +141,7 @@ const state = {
     timeSinceClear: null,
     dtcs: { stored: [], pending: [], permanent: [] },
   },
+  sessionStartDtcSnapshot: null,
 
   liveValues: {}, // pidHex -> number | null
   sessionMin: {},
@@ -166,6 +168,7 @@ const state = {
   wakeLock: null,
   chart: null,
   deferredInstallPrompt: null,
+  lastFocusedEl: null,
 
   aiConfig: loadAiConfig(),
   aiMessages: [], // in-memory session only (clears on reload)
@@ -195,6 +198,7 @@ function rebuildPidMap() {
 function loadSavedState() {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    if (s.theme === 'dark' || s.theme === 'daylight') state.settings.theme = s.theme;
     if (typeof s.useImperial === 'boolean') state.settings.useImperial = s.useImperial;
     if (typeof s.wakeLockEnabled === 'boolean') state.settings.wakeLockEnabled = s.wakeLockEnabled;
     if (typeof s.txDelayMs === 'number' && Number.isFinite(s.txDelayMs)) {
@@ -294,14 +298,148 @@ function appendLog(entry) {
   box.scrollTop = box.scrollHeight;
 }
 
+function getScrollBehavior() {
+  try {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'auto';
+  } catch {}
+  return 'smooth';
+}
+
+function getEffectiveAiModel() {
+  return (state.aiConfig.customModel || '').trim() || state.aiConfig.model;
+}
+
+function applyTheme(themeName) {
+  const valid = themeName === 'daylight' ? 'daylight' : 'dark';
+  state.settings.theme = valid;
+  document.documentElement.dataset.theme = valid === 'daylight' ? 'daylight' : '';
+  if (valid !== 'daylight') document.documentElement.removeAttribute('data-theme');
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', valid === 'daylight' ? '#eef2f7' : '#090c12');
+
+  const toggleBtn = $('theme-toggle-btn');
+  if (toggleBtn) {
+    toggleBtn.textContent = valid === 'daylight' ? 'Dark' : 'Daylight';
+    toggleBtn.setAttribute('aria-label', valid === 'daylight' ? 'Switch to Dark Garage theme' : 'Switch to Daylight Cabin theme');
+  }
+  document.querySelectorAll('#theme-selector .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.theme === valid);
+  });
+
+  if (state.chart) {
+    const isDay = valid === 'daylight';
+    state.chart.options.plugins.legend.labels.color = isDay ? '#0f172a' : '#cbd5e1';
+    state.chart.options.plugins.tooltip.backgroundColor = isDay ? '#ffffff' : '#131822';
+    state.chart.options.plugins.tooltip.titleColor = isDay ? '#0f172a' : '#f1f5f9';
+    state.chart.options.plugins.tooltip.bodyColor = isDay ? '#334155' : '#cbd5e1';
+    state.chart.options.plugins.tooltip.borderColor = isDay ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.16)';
+    if (state.chart.options.scales?.x) {
+      state.chart.options.scales.x.ticks.color = isDay ? '#475569' : '#8b9bb4';
+      state.chart.options.scales.x.grid.color = isDay ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.06)';
+    }
+    state.chart.update('none');
+  }
+}
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => !el.classList.contains('hidden') && el.offsetParent !== null);
+}
+
+function trapFocusKeydown(e, container) {
+  if (e.key !== 'Tab') return;
+  const focusables = getFocusableElements(container);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function isModalOpen() {
+  return !$('modal-backdrop').classList.contains('hidden');
+}
+
+function isDrawerOpen() {
+  return $('nav-drawer').classList.contains('open');
+}
+
 function openModal(title, htmlContent) {
+  state.lastFocusedEl = document.activeElement;
   $('modal-title').textContent = title;
   $('modal-body').innerHTML = htmlContent;
-  $('modal-backdrop').classList.remove('hidden');
+  const backdrop = $('modal-backdrop');
+  backdrop.classList.remove('hidden');
+  requestAnimationFrame(() => {
+    const closeBtn = $('modal-close-btn');
+    if (closeBtn) closeBtn.focus();
+  });
 }
 
 function closeModal() {
-  $('modal-backdrop').classList.add('hidden');
+  const backdrop = $('modal-backdrop');
+  if (backdrop.classList.contains('hidden')) return;
+  backdrop.classList.add('hidden');
+  const prev = state.lastFocusedEl;
+  state.lastFocusedEl = null;
+  if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+    prev.focus();
+  }
+}
+
+function openConfirmModal({ title, message, confirmLabel = 'Confirm', confirmClass = 'btn-danger', onConfirm }) {
+  openModal(
+    title,
+    `<p>${escapeHtml(message)}</p>
+     <div class="inline-actions" style="margin-top:8px;">
+       <button id="confirm-action-btn" class="btn ${confirmClass}" type="button">${escapeHtml(confirmLabel)}</button>
+       <button id="cancel-action-btn" class="btn btn-subtle" type="button">Cancel</button>
+     </div>`
+  );
+  $('confirm-action-btn')?.addEventListener('click', () => {
+    closeModal();
+    onConfirm?.();
+  });
+  $('cancel-action-btn')?.addEventListener('click', closeModal);
+}
+
+function getTotalDtcCount() {
+  const d = state.vehicleInfo?.dtcs;
+  if (!d) return 0;
+  return (d.stored?.length || 0) + (d.pending?.length || 0) + (d.permanent?.length || 0);
+}
+
+function updateNavBadges() {
+  const dtcBadge = $('nav-badge-dtcs');
+  const dtcTotal = getTotalDtcCount();
+  if (dtcBadge) {
+    dtcBadge.textContent = String(dtcTotal);
+    dtcBadge.classList.toggle('hidden', dtcTotal === 0);
+  }
+  const exportBadge = $('nav-badge-export');
+  const recCount = state.records.length;
+  if (exportBadge) {
+    exportBadge.textContent = recCount > 999 ? '999+' : String(recCount);
+    exportBadge.classList.toggle('hidden', recCount === 0);
+  }
+}
+
+function syncFloatingAskAiBtn() {
+  const floatBtn = $('floating-ask-ai-btn');
+  if (!floatBtn) return;
+  const hasContext = state.mode !== 'idle' || state.records.length > 0 || getTotalDtcCount() > 0;
+  const shouldShow = state.activeView === 'dashboard' && hasContext;
+  floatBtn.classList.toggle('hidden', !shouldShow);
 }
 
 async function copyText(text, successMsg) {
@@ -424,8 +562,7 @@ function switchView(viewName) {
   if (viewName === 'settings') renderAiSettings();
   if (viewName === 'guide') renderGuideView();
 
-  const floatBtn = $('floating-ask-ai-btn');
-  if (floatBtn) floatBtn.classList.toggle('hidden', viewName === 'ai');
+  syncFloatingAskAiBtn();
 }
 
 function scrollToGuideChapter(chapterId) {
@@ -435,7 +572,7 @@ function scrollToGuideChapter(chapterId) {
     node.classList.remove('guide-chapter-highlight');
   });
   el.classList.add('guide-chapter-highlight');
-  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  el.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
   setTimeout(() => {
     el.classList.remove('guide-chapter-highlight');
   }, 2200);
@@ -564,7 +701,7 @@ function renderGuideView() {
     openBtn.addEventListener('click', () => switchView(ch.relatedView));
 
     article.querySelector('.guide-top-btn').addEventListener('click', () => {
-      $('guide-toc-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('guide-toc-panel')?.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
     });
 
     const stepsList = article.querySelector('.guide-steps-list');
@@ -579,15 +716,28 @@ function renderGuideView() {
 }
 
 function openDrawer() {
+  state.lastFocusedEl = document.activeElement;
   $('nav-drawer').classList.add('open');
   $('drawer-backdrop').classList.remove('hidden');
   $('menu-toggle-btn').setAttribute('aria-expanded', 'true');
+  requestAnimationFrame(() => {
+    $('drawer-close-btn')?.focus();
+  });
 }
 
 function closeDrawer() {
-  $('nav-drawer').classList.remove('open');
+  const drawer = $('nav-drawer');
+  const wasOpen = drawer.classList.contains('open');
+  drawer.classList.remove('open');
   $('drawer-backdrop').classList.add('hidden');
   $('menu-toggle-btn').setAttribute('aria-expanded', 'false');
+  if (wasOpen) {
+    const prev = state.lastFocusedEl;
+    state.lastFocusedEl = null;
+    if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+      prev.focus();
+    }
+  }
 }
 
 function getActiveProfile() {
@@ -670,6 +820,8 @@ function newSession() {
   state.samplingRateHz = 0;
   state.driveScriptDone = new Set();
   state.pidHealthTracker = createPidHealthTracker();
+  state.sessionStartDtcSnapshot = null;
+  updateNavBadges();
 }
 
 function applyCaptureModeLayout() {
@@ -801,16 +953,28 @@ async function toggleCaptureMode(forceState) {
 }
 
 function startNewCapture() {
-  newSession();
-  state.captureMode = true;
-  applyCaptureModeLayout();
-  appendLog({
-    ts: new Date(),
-    dir: 'SYS',
-    text: `Started new cold-start/creep capture: ${state.dashboardPids.join(', ')} (session samples cleared).`,
-  });
-  showToast('New cold-start / creep capture started', 'ok');
-  renderDashboard();
+  const execute = () => {
+    newSession();
+    state.captureMode = true;
+    applyCaptureModeLayout();
+    appendLog({
+      ts: new Date(),
+      dir: 'SYS',
+      text: `Started new cold-start/creep capture: ${state.dashboardPids.join(', ')} (session samples cleared).`,
+    });
+    showToast('New cold-start / creep capture started', 'ok');
+    renderDashboard();
+  };
+  if (state.records.length > 0) {
+    openConfirmModal({
+      title: 'Start new capture?',
+      message: `This will clear ${state.records.length} recorded sample(s) in memory and start a fresh cold-start / creep capture.`,
+      confirmLabel: 'Clear & start capture',
+      onConfirm: execute,
+    });
+  } else {
+    execute();
+  }
 }
 
 // Load a scan-target preset/profile onto dashboard (never silently drops PIDs)
@@ -855,6 +1019,7 @@ function ensureChart() {
   if (!canvas || typeof window.Chart === 'undefined') return null;
   if (state.chart) return state.chart;
 
+  const isDay = state.settings.theme === 'daylight';
   state.chart = new window.Chart(canvas.getContext('2d'), {
     type: 'line',
     data: { labels: [], datasets: [] },
@@ -865,11 +1030,13 @@ function ensureChart() {
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: {
-          labels: { color: '#cbd5e1', boxWidth: 12, font: { family: 'Plus Jakarta Sans', size: 11 } },
+          labels: { color: isDay ? '#0f172a' : '#cbd5e1', boxWidth: 12, font: { family: 'IBM Plex Sans', size: 11 } },
         },
         tooltip: {
-          backgroundColor: '#131822',
-          borderColor: 'rgba(255,255,255,0.16)',
+          backgroundColor: isDay ? '#ffffff' : '#131822',
+          titleColor: isDay ? '#0f172a' : '#f1f5f9',
+          bodyColor: isDay ? '#334155' : '#cbd5e1',
+          borderColor: isDay ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.16)',
           borderWidth: 1,
           callbacks: {
             label: (ctx) => {
@@ -882,8 +1049,8 @@ function ensureChart() {
       },
       scales: {
         x: {
-          ticks: { color: '#64748b', maxTicksLimit: 6, font: { family: 'JetBrains Mono', size: 10 } },
-          grid: { color: 'rgba(255,255,255,0.05)' },
+          ticks: { color: isDay ? '#475569' : '#8b9bb4', maxTicksLimit: 6, font: { family: 'JetBrains Mono', size: 10 } },
+          grid: { color: isDay ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.06)' },
         },
       },
     },
@@ -912,6 +1079,7 @@ function updateChart() {
     x: chart.options.scales.x,
   };
 
+  const isDay = state.settings.theme === 'daylight';
   chart.data.datasets = activeCharts.map((pidId, idx) => {
     const meta = state.pidMap.get(pidId);
     const axisId = `y_${idx}`;
@@ -928,7 +1096,7 @@ function updateChart() {
         color: CHART_COLORS[idx],
         font: { family: 'JetBrains Mono', size: 10 },
       },
-      grid: { color: idx === 0 ? 'rgba(255,255,255,0.06)' : 'transparent' },
+      grid: { color: idx === 0 ? (isDay ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.06)') : 'transparent' },
     };
 
     return {
@@ -952,6 +1120,34 @@ function updateChart() {
 
   chart.options.scales = scales;
   chart.update('none');
+}
+
+function formatDriveScriptText(text, useImperial) {
+  let out = String(text || '');
+  if (!useImperial) {
+    // Annotate mph ranges with km/h when user is viewing Metric gauges
+    out = out.replace(/(\d+)\s*[–-]\s*(\d+)\s*mph/gi, (_, a, b) => {
+      const ka = Math.round(Number(a) * 1.60934);
+      const kb = Math.round(Number(b) * 1.60934);
+      return `${ka}–${kb} km/h (${a}–${b} mph)`;
+    });
+    out = out.replace(/(?<!\()\b(\d+)\s*mph\b(?!\))/gi, (_, a) => {
+      const ka = Math.round(Number(a) * 1.60934);
+      return `${ka} km/h (${a} mph)`;
+    });
+  } else {
+    // Annotate °C values with °F when user is viewing Imperial gauges
+    out = out.replace(/(\d+)\s*[–-]\s*(\d+)\s*°C/g, (_, a, b) => {
+      const fa = Math.round(Number(a) * 9 / 5 + 32);
+      const fb = Math.round(Number(b) * 9 / 5 + 32);
+      return `${fa}–${fb} °F (${a}–${b} °C)`;
+    });
+    out = out.replace(/(?<!\()\b(\d+)\s*°C(\+?)/g, (_, a, plus) => {
+      const fa = Math.round(Number(a) * 9 / 5 + 32);
+      return `${fa} °F${plus} (${a} °C${plus})`;
+    });
+  }
+  return out;
 }
 
 function renderDriveScriptCard() {
@@ -983,6 +1179,20 @@ function renderDriveScriptCard() {
     ? `Show Drive Script (${stepCount} step${stepCount === 1 ? '' : 's'})`
     : 'Hide';
 
+  // Skip rebuilding DOM while collapsed or unchanged so live 500ms ticks never destroy buttons mid-click
+  if (state.driveScriptCollapsed) {
+    return;
+  }
+
+  const doneKey = Array.from(state.driveScriptDone).sort((a, b) => a - b).join(',');
+  const coolantVal = state.liveValues['0105'];
+  const isWarm = coolantVal !== null && coolantVal !== undefined && coolantVal >= 80;
+  const hasCoolantOnDash = activeProfile?.warmSwapDropPid ? state.dashboardPids.includes(activeProfile.warmSwapDropPid) : false;
+  const renderKey = `${activeProfile.id}|${doneKey}|${state.settings.useImperial ? 'imp' : 'met'}|${isWarm ? 'w' : 'c'}|${hasCoolantOnDash ? '1' : '0'}`;
+  if (list.dataset.renderKey === renderKey) {
+    return;
+  }
+  list.dataset.renderKey = renderKey;
   list.innerHTML = '';
 
   if (Array.isArray(segments) && segments.length > 0) {
@@ -1002,7 +1212,7 @@ function renderDriveScriptCard() {
         <div class="drive-step-marks"></div>
       `;
       li.querySelector('.seg-title').textContent = seg.title;
-      li.querySelector('.seg-instr').textContent = seg.instruction;
+      li.querySelector('.seg-instr').textContent = formatDriveScriptText(seg.instruction, state.settings.useImperial);
       li.querySelector('.drive-step-why').textContent = seg.why || '';
       li.querySelector('input').addEventListener('change', (e) => {
         if (e.target.checked) state.driveScriptDone.add(idx);
@@ -1037,7 +1247,7 @@ function renderDriveScriptCard() {
         </label>
         <button class="btn btn-subtle btn-sm mark-step-btn" type="button">Mark step</button>
       `;
-      li.querySelector('.step-label-text').textContent = stepText;
+      li.querySelector('.step-label-text').textContent = formatDriveScriptText(stepText, state.settings.useImperial);
       li.querySelector('input').addEventListener('change', (e) => {
         if (e.target.checked) state.driveScriptDone.add(idx);
         else state.driveScriptDone.delete(idx);
@@ -1061,7 +1271,7 @@ function renderDriveScriptCard() {
     if (!hasWarmSwap && !hasWatch && !hasExcl && !hasNext) {
       extras.classList.add('hidden');
       extras.innerHTML = '';
-    } else if (!state.driveScriptCollapsed) {
+    } else {
       extras.classList.remove('hidden');
       extras.innerHTML = '';
 
@@ -1069,19 +1279,16 @@ function renderDriveScriptCard() {
         const dropPid = activeProfile.warmSwapDropPid;
         const dropMeta = state.pidMap.get(dropPid);
         const dropName = dropMeta ? `${dropMeta.shortName} (${dropPid})` : dropPid;
-        const hasCoolantOnDash = state.dashboardPids.includes(dropPid);
-        const coolantVal = state.liveValues['0105'];
-        const isWarm = coolantVal !== null && coolantVal !== undefined && coolantVal >= 80;
 
         const swapRow = document.createElement('div');
         swapRow.className = 'drive-swap-row';
         swapRow.innerHTML = `
           <div>
             <strong>${isWarm && hasCoolantOnDash ? 'Engine warm (≥80 °C) — optional speed boost:' : 'Optional 4-PID speed swap:'}</strong>
-            <div class="muted-meta">${activeProfile.expectedSampleRateNote || ''}</div>
+            <div class="muted-meta">${escapeHtml(activeProfile.expectedSampleRateNote || '')}</div>
           </div>
           <button id="cvt-warm-swap-btn" class="btn btn-sm ${hasCoolantOnDash ? (isWarm ? 'btn-primary' : 'btn-secondary') : 'btn-subtle'}" type="button">
-            ${hasCoolantOnDash ? `Drop ${dropName} → 4 PIDs` : `Restore ${dropName}`}
+            ${hasCoolantOnDash ? `Drop ${escapeHtml(dropName)} → 4 PIDs` : `Restore ${escapeHtml(dropName)}`}
           </button>
         `;
         swapRow.querySelector('#cvt-warm-swap-btn').addEventListener('click', () => {
@@ -1109,7 +1316,7 @@ function renderDriveScriptCard() {
         if (hasWatch) {
           const box = document.createElement('div');
           box.className = 'drive-watch-box';
-          box.innerHTML = `<strong>What to watch in the data</strong><ul>${activeProfile.whatToWatch.map((w) => `<li>${w}</li>`).join('')}</ul>`;
+          box.innerHTML = `<strong>What to watch in the data</strong><ul>${activeProfile.whatToWatch.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`;
           grid.appendChild(box);
         }
         if (hasNext || hasExcl) {
@@ -1117,10 +1324,10 @@ function renderDriveScriptCard() {
           box.className = 'drive-watch-box';
           let html = '';
           if (hasExcl) {
-            html += `<strong>Excluded to preserve sample rate</strong><ul>${activeProfile.excludedGuidance.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+            html += `<strong>Excluded to preserve sample rate</strong><ul>${activeProfile.excludedGuidance.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`;
           }
           if (hasNext) {
-            html += `<strong style="display:block;margin-top:${hasExcl ? '8px' : '0'};">Next step after this log</strong><ul>${activeProfile.nextStepGuidance.map((n) => `<li>${n}</li>`).join('')}</ul>`;
+            html += `<strong style="display:block;margin-top:${hasExcl ? '8px' : '0'};">Next step after this log</strong><ul>${activeProfile.nextStepGuidance.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`;
           }
           box.innerHTML = html;
           grid.appendChild(box);
@@ -1196,6 +1403,169 @@ function renderCvtChecklistCard(targetId) {
   }
 }
 
+const BIPOLAR_PIDS = new Set([
+  '0106',
+  '0107',
+  '0108',
+  '0109',
+  'CALC_TOTAL_FT_B1',
+  'CALC_TOTAL_FT_B2',
+]);
+
+function evaluateGaugeSeverity(pidHex, rawVal) {
+  if (rawVal === null || rawVal === undefined || !Number.isFinite(rawVal)) {
+    return { level: '', label: '' };
+  }
+  if (pidHex === '0105') {
+    if (rawVal >= 108) return { level: 'crit', label: 'HOT' };
+    if (rawVal >= 102) return { level: 'warn', label: 'WARM' };
+  } else if (pidHex === '0142') {
+    if (rawVal < 11.8 || rawVal > 15.2) return { level: 'crit', label: rawVal < 11.8 ? 'LOW V' : 'HIGH V' };
+    if (rawVal < 12.6 || rawVal > 14.8) return { level: 'warn', label: rawVal < 12.6 ? 'LOW V' : 'HIGH V' };
+  } else if (pidHex === '0106' || pidHex === '0107' || pidHex === '0108' || pidHex === '0109') {
+    if (Math.abs(rawVal) >= 20) return { level: 'crit', label: rawVal > 0 ? 'LEAN' : 'RICH' };
+    if (Math.abs(rawVal) >= 12) return { level: 'warn', label: rawVal > 0 ? 'LEAN' : 'RICH' };
+  } else if (pidHex === 'CALC_TOTAL_FT_B1' || pidHex === 'CALC_TOTAL_FT_B2') {
+    if (Math.abs(rawVal) >= 25) return { level: 'crit', label: rawVal > 0 ? 'LEAN' : 'RICH' };
+    if (Math.abs(rawVal) >= 15) return { level: 'warn', label: rawVal > 0 ? 'LEAN' : 'RICH' };
+  } else if (pidHex === '013C' || pidHex === '013D') {
+    if (rawVal >= 880) return { level: 'crit', label: 'HOT' };
+    if (rawVal >= 820) return { level: 'warn', label: 'HIGH' };
+  } else if (pidHex === '010C') {
+    if (rawVal >= 6200) return { level: 'crit', label: 'REDLINE' };
+    if (rawVal >= 5500) return { level: 'warn', label: 'HIGH' };
+  }
+  return { level: '', label: '' };
+}
+
+function createGaugeCardElement(pidId, meta) {
+  const isBipolar = BIPOLAR_PIDS.has(pidId);
+  const card = document.createElement('article');
+  card.className = 'gauge-card';
+  card.dataset.pid = pidId;
+
+  let tagLine = '';
+  if (meta.isCalculated) {
+    tagLine = '<div class="gauge-tag-line">calculated</div>';
+  } else if (meta.unverified) {
+    tagLine = '<div class="gauge-tag-line gauge-tag-unverified">unverified — confirm on your car</div>';
+  }
+
+  card.innerHTML = `
+    <div class="gauge-top">
+      <div class="gauge-title-wrap">
+        <div class="gauge-name"><span class="gauge-name-text"></span><span class="gauge-status-pill hidden"></span></div>
+        ${tagLine}
+      </div>
+      <button class="gauge-help-btn" type="button" aria-label="What does ${escapeHtml(meta.shortName)} mean?">?</button>
+    </div>
+    <div class="gauge-value-row">
+      <span class="gauge-value">—</span>
+      <span class="gauge-unit"></span>
+    </div>
+    <div class="gauge-bar-track">
+      ${isBipolar ? '<div class="gauge-bar-center-tick" aria-hidden="true"></div>' : ''}
+      <div class="gauge-bar-fill" style="left:0%;width:0%"></div>
+    </div>
+    <div class="gauge-footer">
+      <span class="gauge-minmax">min — / max —</span>
+      <button class="plot-toggle-btn" type="button">Plot</button>
+    </div>
+  `;
+  card.querySelector('.gauge-name-text').textContent = meta.shortName;
+
+  card.querySelector('.gauge-help-btn').addEventListener('click', () => {
+    const currentMeta = state.pidMap.get(pidId) || meta;
+    const cachedUnit = getCachedPidUnit(currentMeta, state.settings.useImperial);
+    const disp = formatDisplayValue(currentMeta, state.liveValues[pidId], state.settings.useImperial);
+    openModal(
+      `${currentMeta.name} (${currentMeta.pidHex})`,
+      `<p>${escapeHtml(currentMeta.tooltip || 'Standard OBD-II diagnostic parameter.')}</p>
+       <p class="muted-meta">Unit: ${escapeHtml(cachedUnit)} · Normal range bar: ${disp.displayMin.toFixed(0)} to ${disp.displayMax.toFixed(0)} ${escapeHtml(cachedUnit)}</p>
+       ${currentMeta.dependencies ? `<p class="muted-meta">Calculated from: ${escapeHtml(currentMeta.dependencies.join(' + '))}</p>` : ''}`
+    );
+  });
+
+  card.querySelector('.plot-toggle-btn').addEventListener('click', () => {
+    const idx = state.chartPids.indexOf(pidId);
+    if (idx !== -1) {
+      state.chartPids.splice(idx, 1);
+    } else {
+      if (state.chartPids.length >= 4) {
+        showToast('Live chart supports up to 4 variables at once — unplot one first.', 'warn');
+        return;
+      }
+      state.chartPids.push(pidId);
+    }
+    persistProfileAndLayout();
+    renderDashboard();
+  });
+
+  return card;
+}
+
+function patchGaugeCardElement(card, pidId, meta) {
+  const rawVal = state.liveValues[pidId];
+  const disp = formatDisplayValue(meta, rawVal, state.settings.useImperial);
+  const cachedUnit = getCachedPidUnit(meta, state.settings.useImperial);
+  const minVal = state.sessionMin[pidId];
+  const maxVal = state.sessionMax[pidId];
+  const minText = minVal !== undefined ? formatDisplayValue(meta, minVal, state.settings.useImperial).text : '—';
+  const maxText = maxVal !== undefined ? formatDisplayValue(meta, maxVal, state.settings.useImperial).text : '—';
+
+  const severity = evaluateGaugeSeverity(pidId, rawVal);
+  card.classList.toggle('gauge-warn', severity.level === 'warn');
+  card.classList.toggle('gauge-crit', severity.level === 'crit');
+
+  const pill = card.querySelector('.gauge-status-pill');
+  if (pill) {
+    if (severity.level) {
+      pill.textContent = severity.label;
+      pill.className = `gauge-status-pill gauge-status-${severity.level}`;
+    } else {
+      pill.textContent = '';
+      pill.className = 'gauge-status-pill hidden';
+    }
+  }
+
+  const valEl = card.querySelector('.gauge-value');
+  if (valEl && valEl.textContent !== disp.text) valEl.textContent = disp.text;
+
+  const unitEl = card.querySelector('.gauge-unit');
+  if (unitEl && unitEl.textContent !== cachedUnit) unitEl.textContent = cachedUnit;
+
+  const fillEl = card.querySelector('.gauge-bar-fill');
+  if (fillEl) {
+    if (BIPOLAR_PIDS.has(pidId) && disp.displayVal !== null && disp.displayMax > disp.displayMin) {
+      const halfRange = Math.max(Math.abs(disp.displayMin), Math.abs(disp.displayMax), 1);
+      const frac = Math.max(-1, Math.min(1, disp.displayVal / halfRange));
+      const widthPct = Math.abs(frac) * 50;
+      const leftPct = frac >= 0 ? 50 : 50 - widthPct;
+      fillEl.style.left = `${leftPct.toFixed(1)}%`;
+      fillEl.style.width = `${widthPct.toFixed(1)}%`;
+    } else {
+      let pct = 0;
+      if (disp.displayVal !== null && disp.displayMax > disp.displayMin) {
+        pct = Math.max(0, Math.min(100, ((disp.displayVal - disp.displayMin) / (disp.displayMax - disp.displayMin)) * 100));
+      }
+      fillEl.style.left = '0%';
+      fillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+  }
+
+  const minMaxText = `min ${minText} / max ${maxText}`;
+  const minMaxEl = card.querySelector('.gauge-minmax');
+  if (minMaxEl && minMaxEl.textContent !== minMaxText) minMaxEl.textContent = minMaxText;
+
+  const isPlotted = state.chartPids.includes(pidId);
+  const plotBtn = card.querySelector('.plot-toggle-btn');
+  if (plotBtn) {
+    plotBtn.classList.toggle('active', isPlotted);
+    const nextPlotLabel = isPlotted ? 'Plotted' : 'Plot';
+    if (plotBtn.textContent !== nextPlotLabel) plotBtn.textContent = nextPlotLabel;
+  }
+}
+
 // Dashboard Rendering
 function renderDashboard() {
   const isLive = state.mode === 'real' || state.mode === 'sim';
@@ -1219,6 +1589,8 @@ function renderDashboard() {
   }
 
   syncCaptureControlsUi();
+  updateNavBadges();
+  syncFloatingAskAiBtn();
 
   const preset = getActiveProfile();
   $('active-preset-label').textContent = state.captureMode
@@ -1312,89 +1684,36 @@ function renderDashboard() {
   renderDriveScriptCard();
   renderCvtChecklistCard('cvt-checklist-card');
 
-  // Gauge cards
+  // In-place differential Gauge Cards update (preserves DOM nodes, focus, and mid-tap clicks on 500ms/1Hz ticks)
   const grid = $('gauges-grid');
-  grid.innerHTML = '';
-
   if (!isLive) {
+    grid.innerHTML = '';
+    grid.dataset.pidKey = '';
     $('chart-panel').classList.add('hidden');
     return;
   }
 
-  const pidsToShow = getEffectiveDashboardPids();
+  const pidsToShow = getEffectiveDashboardPids().filter((id) => state.pidMap.has(id));
+  const nextPidKey = pidsToShow.join(',');
+
+  if (grid.dataset.pidKey !== nextPidKey) {
+    grid.innerHTML = '';
+    for (const pidId of pidsToShow) {
+      const meta = state.pidMap.get(pidId);
+      if (!meta) continue;
+      const card = createGaugeCardElement(pidId, meta);
+      grid.appendChild(card);
+    }
+    grid.dataset.pidKey = nextPidKey;
+  }
+
   for (const pidId of pidsToShow) {
     const meta = state.pidMap.get(pidId);
     if (!meta) continue;
-
-    const rawVal = state.liveValues[pidId];
-    const disp = formatDisplayValue(meta, rawVal, state.settings.useImperial);
-    const cachedUnit = getCachedPidUnit(meta, state.settings.useImperial);
-    const minVal = state.sessionMin[pidId];
-    const maxVal = state.sessionMax[pidId];
-    const minText = minVal !== undefined ? formatDisplayValue(meta, minVal, state.settings.useImperial).text : '—';
-    const maxText = maxVal !== undefined ? formatDisplayValue(meta, maxVal, state.settings.useImperial).text : '—';
-
-    let pct = 0;
-    if (disp.displayVal !== null && disp.displayMax > disp.displayMin) {
-      pct = Math.max(0, Math.min(100, ((disp.displayVal - disp.displayMin) / (disp.displayMax - disp.displayMin)) * 100));
+    const card = grid.querySelector(`.gauge-card[data-pid="${CSS.escape(pidId)}"]`);
+    if (card) {
+      patchGaugeCardElement(card, pidId, meta);
     }
-
-    const isPlotted = state.chartPids.includes(pidId);
-    const card = document.createElement('article');
-    card.className = 'gauge-card';
-
-    let tagLine = '';
-    if (meta.isCalculated) {
-      tagLine = '<div class="gauge-tag-line">calculated</div>';
-    } else if (meta.unverified) {
-      tagLine = '<div class="gauge-tag-line gauge-tag-unverified">unverified — confirm on your car</div>';
-    }
-
-    card.innerHTML = `
-      <div class="gauge-top">
-        <div class="gauge-title-wrap">
-          <div class="gauge-name"></div>
-          ${tagLine}
-        </div>
-        <button class="gauge-help-btn" type="button" aria-label="What does this mean?">?</button>
-      </div>
-      <div class="gauge-value-row">
-        <span class="gauge-value">${escapeHtml(disp.text)}</span>
-        <span class="gauge-unit">${escapeHtml(cachedUnit)}</span>
-      </div>
-      <div class="gauge-bar-track"><div class="gauge-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
-      <div class="gauge-footer">
-        <span class="gauge-minmax">min ${escapeHtml(minText)} / max ${escapeHtml(maxText)}</span>
-        <button class="plot-toggle-btn ${isPlotted ? 'active' : ''}" type="button">${isPlotted ? 'Plotted' : 'Plot'}</button>
-      </div>
-    `;
-    card.querySelector('.gauge-name').textContent = meta.shortName;
-
-    card.querySelector('.gauge-help-btn').addEventListener('click', () => {
-      openModal(
-        `${meta.name} (${meta.pidHex})`,
-        `<p>${escapeHtml(meta.tooltip || 'Standard OBD-II diagnostic parameter.')}</p>
-         <p class="muted-meta">Unit: ${escapeHtml(cachedUnit)} · Normal range bar: ${disp.displayMin.toFixed(0)} to ${disp.displayMax.toFixed(0)} ${escapeHtml(cachedUnit)}</p>
-         ${meta.dependencies ? `<p class="muted-meta">Calculated from: ${escapeHtml(meta.dependencies.join(' + '))}</p>` : ''}`
-      );
-    });
-
-    card.querySelector('.plot-toggle-btn').addEventListener('click', () => {
-      const idx = state.chartPids.indexOf(pidId);
-      if (idx !== -1) {
-        state.chartPids.splice(idx, 1);
-      } else {
-        if (state.chartPids.length >= 4) {
-          showToast('Live chart supports up to 4 variables at once — unplot one first.', 'warn');
-          return;
-        }
-        state.chartPids.push(pidId);
-      }
-      persistProfileAndLayout();
-      renderDashboard();
-    });
-
-    grid.appendChild(card);
   }
 
   updateChart();
@@ -1505,6 +1824,8 @@ function openCustomProfileEditor(existing = null) {
   $('cprof-script').value = Array.isArray(existing?.driveScript) ? existing.driveScript.join('\n') : '';
   $('cprof-prompt').value = existing?.analysisPrompt || '';
   $('cprof-is-cvt').checked = Boolean(existing?.isCvtProfile);
+  const searchEl = $('cprof-pid-search');
+  if (searchEl) searchEl.value = '';
 
   const selectedSet = new Set(existing?.pids || state.dashboardPids);
   const allPids = [...STANDARD_PIDS, ...CALCULATED_PIDS, ...state.customPids];
@@ -1515,18 +1836,22 @@ function openCustomProfileEditor(existing = null) {
     if (isPidHiddenByBankRule(p)) continue;
     const lbl = document.createElement('label');
     lbl.className = 'pid-pick-item';
+    lbl.dataset.search = `${p.shortName} ${p.name} ${p.pidHex} ${p.unit || ''}`.toLowerCase();
+    const isSup = state.supportedPids && state.supportedPids.has(p.pidHex);
     lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(p.pidHex)}" ${selectedSet.has(p.pidHex) ? 'checked' : ''} /><span></span>`;
-    lbl.querySelector('span').textContent = `${p.shortName} (${p.pidHex})`;
+    lbl.querySelector('span').textContent = `${p.shortName} (${p.pidHex})${isSup ? ' ✓' : ''}`;
     lbl.querySelector('input').addEventListener('change', updateCustomProfilePidCount);
     picker.appendChild(lbl);
   }
   updateCustomProfilePidCount();
-  $('custom-profile-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('custom-profile-panel').scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
 }
 
 function renderPresets() {
   document.querySelectorAll('#preset-category-tabs .seg-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.cat === state.presetCategoryFilter);
+    const isAct = b.dataset.cat === state.presetCategoryFilter;
+    b.classList.toggle('active', isAct);
+    b.setAttribute('aria-selected', isAct ? 'true' : 'false');
   });
 
   const grid = $('presets-grid');
@@ -1583,13 +1908,20 @@ function renderPresets() {
         openCustomProfileEditor(preset);
       });
       card.querySelector('.del-prof-btn').addEventListener('click', () => {
-        state.customProfiles = saveCustomProfiles(state.customProfiles.filter((x) => x.id !== preset.id));
-        if (state.activePresetId === preset.id) {
-          state.activePresetId = 'general';
-        }
-        renderPresets();
-        syncScanTargetSelectors();
-        showToast(`Deleted custom profile "${preset.name}"`, 'ok');
+        openConfirmModal({
+          title: 'Delete custom profile?',
+          message: `Remove "${preset.name}" from your saved scan targets?`,
+          confirmLabel: 'Delete profile',
+          onConfirm: () => {
+            state.customProfiles = saveCustomProfiles(state.customProfiles.filter((x) => x.id !== preset.id));
+            if (state.activePresetId === preset.id) {
+              state.activePresetId = 'general';
+            }
+            renderPresets();
+            syncScanTargetSelectors();
+            showToast(`Deleted custom profile "${preset.name}"`, 'ok');
+          },
+        });
       });
     }
 
@@ -1660,9 +1992,17 @@ function renderVehicleProfile() {
       showToast(`Loaded "${car.nickname}"`, 'ok');
     });
     item.querySelector('.del-car-btn').addEventListener('click', () => {
-      state.garage = state.garage.filter((c) => c.id !== car.id);
-      saveGarage(state.garage);
-      renderVehicleProfile();
+      openConfirmModal({
+        title: 'Remove vehicle from garage?',
+        message: `Delete "${car.nickname}" and its saved VIN mapping?`,
+        confirmLabel: 'Remove vehicle',
+        onConfirm: () => {
+          state.garage = state.garage.filter((c) => c.id !== car.id);
+          saveGarage(state.garage);
+          renderVehicleProfile();
+          showToast(`Removed "${car.nickname}"`, 'ok');
+        },
+      });
     });
     gList.appendChild(item);
   }
@@ -1787,17 +2127,24 @@ function renderCustomPids() {
       $('cpid-max').value = p.max;
       $('cpid-cancel-btn').classList.remove('hidden');
       validateCustomFormulaInput();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: getScrollBehavior() });
     });
 
     item.querySelector('.del-cpid-btn').addEventListener('click', () => {
-      state.customPids = saveCustomPids(state.customPids.filter((c) => c.id !== p.id));
-      state.dashboardPids = state.dashboardPids.filter((id) => id !== p.id);
-      state.chartPids = state.chartPids.filter((id) => id !== p.id);
-      rebuildPidMap();
-      persistProfileAndLayout();
-      renderCustomPids();
-      showToast('Custom PID deleted', 'ok');
+      openConfirmModal({
+        title: 'Delete custom PID?',
+        message: `Remove "${p.name}" (${p.request}) from your saved custom PIDs?`,
+        confirmLabel: 'Delete PID',
+        onConfirm: () => {
+          state.customPids = saveCustomPids(state.customPids.filter((c) => c.id !== p.id));
+          state.dashboardPids = state.dashboardPids.filter((id) => id !== p.id);
+          state.chartPids = state.chartPids.filter((id) => id !== p.id);
+          rebuildPidMap();
+          persistProfileAndLayout();
+          renderCustomPids();
+          showToast('Custom PID deleted', 'ok');
+        },
+      });
     });
 
     list.appendChild(item);
@@ -1846,6 +2193,7 @@ function getExportPayload() {
     recordedPidIds,
     pidMap: state.pidMap,
     vehicleInfo: state.vehicleInfo,
+    sessionStartDtcSnapshot: state.sessionStartDtcSnapshot,
     profileLabel,
     activeProfile: getActiveProfile(),
     adapterInfo: getAdapterInfoSnapshot(),
@@ -1984,6 +2332,21 @@ function recordCycleSample(valuesObj, simulated) {
 // Handle DTCs found -> auto-load matching scan-target preset (Requirement 14)
 function handleDiscoveredDtcs(dtcsObj) {
   state.vehicleInfo.dtcs = dtcsObj;
+  if (!state.sessionStartDtcSnapshot) {
+    state.sessionStartDtcSnapshot = {
+      capturedAt: new Date().toISOString(),
+      milOn: state.vehicleInfo.milOn,
+      dtcCount: state.vehicleInfo.dtcCount,
+      dtcs: {
+        stored: [...(dtcsObj.stored || [])],
+        pending: [...(dtcsObj.pending || [])],
+        permanent: [...(dtcsObj.permanent || [])],
+      },
+    };
+  }
+  updateNavBadges();
+  syncFloatingAskAiBtn();
+
   const allCodes = [...dtcsObj.stored, ...dtcsObj.pending, ...dtcsObj.permanent];
   if (allCodes.length === 0) return;
 
@@ -3231,6 +3594,14 @@ function bindEvents() {
     showToast(`Saved diagnostic profile "${name}"`, 'ok');
   });
 
+  $('cprof-pid-search')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll('#cprof-pid-picker .pid-pick-item').forEach((item) => {
+      const hay = item.dataset.search || '';
+      item.classList.toggle('hidden', q.length > 0 && !hay.includes(q));
+    });
+  });
+
   // Variables View Filters
   $('var-search-input').addEventListener('input', (e) => {
     state.varFilterText = e.target.value;
@@ -3239,8 +3610,11 @@ function bindEvents() {
   $('var-category-tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('.seg-btn');
     if (!btn) return;
-    document.querySelectorAll('#var-category-tabs .seg-btn').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
+    document.querySelectorAll('#var-category-tabs .seg-btn').forEach((b) => {
+      const isAct = b === btn;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
     state.varCategory = btn.dataset.cat;
     renderVariables();
   });
@@ -3486,7 +3860,19 @@ function bindEvents() {
     persistSettings();
   });
 
-  // Settings
+  // Settings & Cabin Appearance Theme
+  $('theme-toggle-btn')?.addEventListener('click', () => {
+    const next = state.settings.theme === 'daylight' ? 'dark' : 'daylight';
+    applyTheme(next);
+    persistSettings();
+    showToast(next === 'daylight' ? 'Daylight Cabin theme enabled' : 'Dark Garage theme enabled', 'ok');
+  });
+  $('theme-selector')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    applyTheme(btn.dataset.theme);
+    persistSettings();
+  });
   $('units-selector').addEventListener('click', (e) => {
     const btn = e.target.closest('.seg-btn');
     if (!btn) return;
@@ -3514,15 +3900,73 @@ function bindEvents() {
     showToast(`ELM327 TX delay set to ${val} ms`, 'ok');
   });
   $('clear-session-btn').addEventListener('click', () => {
-    newSession();
-    renderDashboard();
-    showToast('Session samples cleared', 'ok');
+    if (state.records.length === 0) {
+      newSession();
+      renderDashboard();
+      showToast('Session is already empty', 'ok');
+      return;
+    }
+    openConfirmModal({
+      title: 'Clear recorded session samples?',
+      message: `This will permanently remove ${state.records.length} recorded sample(s) and marked moments from memory. Export CSV first if you want to keep them.`,
+      confirmLabel: 'Clear session',
+      onConfirm: () => {
+        newSession();
+        renderDashboard();
+        showToast('Session samples cleared', 'ok');
+      },
+    });
   });
 
-  // Modal Close
+  // Modal Close & Global Keyboard Accessibility (Escape, Tab focus trap, 'm' symptom shortcut)
   $('modal-close-btn').addEventListener('click', closeModal);
   $('modal-backdrop').addEventListener('click', (e) => {
     if (e.target === $('modal-backdrop')) closeModal();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (isModalOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
+      trapFocusKeydown(e, $('modal-backdrop'));
+      return;
+    }
+    if (isDrawerOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDrawer();
+        return;
+      }
+      trapFocusKeydown(e, $('nav-drawer'));
+      return;
+    }
+    // Passenger-seat laptop shortcut: press 'm' while live on Dashboard to mark a symptom moment
+    if (
+      (e.key === 'm' || e.key === 'M') &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      state.activeView === 'dashboard' &&
+      (state.mode === 'real' || state.mode === 'sim')
+    ) {
+      const tag = document.activeElement?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        e.preventDefault();
+        const activeProfile = getActiveProfile();
+        markMomentLabel(activeProfile?.isCvtProfile ? 'CVT shudder / symptom' : 'Marked symptom');
+      }
+    }
+  });
+
+  // Protect volatile in-memory road-test logs from accidental tab close or pull-to-refresh
+  window.addEventListener('beforeunload', (e) => {
+    if (state.records.length > 0) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
   });
 
   // Offline / Online Banner
@@ -3601,7 +4045,7 @@ function bindEvents() {
   $('ai-go-settings-btn').addEventListener('click', () => {
     switchView('settings');
     setTimeout(() => {
-      $('ai-settings-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('ai-settings-section')?.scrollIntoView({ behavior: getScrollBehavior(), block: 'start' });
     }, 60);
   });
 
@@ -3612,12 +4056,24 @@ function bindEvents() {
   });
 
   $('ai-clear-chat-btn').addEventListener('click', () => {
-    if (state.aiStreaming && state.aiAbortController) {
-      state.aiAbortController.abort();
+    const doClear = () => {
+      if (state.aiStreaming && state.aiAbortController) {
+        state.aiAbortController.abort();
+      }
+      state.aiMessages = [];
+      state.aiPendingAttachment = null;
+      renderAiChatView();
+    };
+    if (state.aiMessages.length > 0) {
+      openConfirmModal({
+        title: 'Clear AI chat history?',
+        message: 'This clears the current AI conversation from this tab (your API key and telemetry log are kept).',
+        confirmLabel: 'Clear chat',
+        onConfirm: doClear,
+      });
+    } else {
+      doClear();
     }
-    state.aiMessages = [];
-    state.aiPendingAttachment = null;
-    renderAiChatView();
   });
 
   $('ai-stop-btn').addEventListener('click', () => {
@@ -3700,18 +4156,27 @@ function bindEvents() {
   // Settings > AI Assistant BYOK Controls
   $('ai-provider-select').addEventListener('change', (e) => {
     const prov = e.target.value;
-    const saved = saveAiProviderAndModel(prov, AI_PROVIDERS[prov].defaultModel);
+    const saved = saveAiProviderAndModel(prov, AI_PROVIDERS[prov].defaultModel, '');
     state.aiConfig.provider = saved.provider;
     state.aiConfig.model = saved.model;
+    state.aiConfig.customModel = saved.customModel;
     $('ai-test-result').textContent = '';
     renderAiSettings();
     renderAiChatView();
   });
 
   $('ai-model-select').addEventListener('change', (e) => {
-    const saved = saveAiProviderAndModel(state.aiConfig.provider, e.target.value);
+    const saved = saveAiProviderAndModel(state.aiConfig.provider, e.target.value, '');
     state.aiConfig.model = saved.model;
+    state.aiConfig.customModel = '';
     $('ai-test-result').textContent = '';
+    renderAiSettings();
+    renderAiChatView();
+  });
+
+  $('ai-custom-model-input')?.addEventListener('input', (e) => {
+    const saved = saveAiProviderAndModel(state.aiConfig.provider, state.aiConfig.model, e.target.value);
+    state.aiConfig.customModel = saved.customModel;
     renderAiChatView();
   });
 
@@ -3757,7 +4222,7 @@ function bindEvents() {
   $('ai-pair-qr-btn')?.addEventListener('click', () => {
     persistActiveKeyFromInput({ showFeedback: false });
     const prov = state.aiConfig.provider;
-    const model = state.aiConfig.model;
+    const model = getEffectiveAiModel();
     const key = state.aiConfig.keys[prov];
     if (!key) {
       showToast(`Paste & save your ${AI_PROVIDERS[prov].label} API key first, then tap Pair key to phone (QR).`, 'warn');
@@ -3816,23 +4281,30 @@ function bindEvents() {
   });
 
   $('ai-clear-all-btn').addEventListener('click', () => {
-    if (state.aiStreaming && state.aiAbortController) {
-      state.aiAbortController.abort();
-    }
-    clearAllAiStorage();
-    state.aiConfig = loadAiConfig();
-    state.aiMessages = [];
-    state.aiPendingAttachment = null;
-    $('ai-test-result').textContent = '';
-    renderAiSettings();
-    renderAiChatView();
-    showToast('Cleared all AI settings, keys, and chat state', 'ok');
+    openConfirmModal({
+      title: 'Clear all AI data?',
+      message: 'This removes all saved API keys, provider settings, and chat messages from this browser.',
+      confirmLabel: 'Clear all AI data',
+      onConfirm: () => {
+        if (state.aiStreaming && state.aiAbortController) {
+          state.aiAbortController.abort();
+        }
+        clearAllAiStorage();
+        state.aiConfig = loadAiConfig();
+        state.aiMessages = [];
+        state.aiPendingAttachment = null;
+        $('ai-test-result').textContent = '';
+        renderAiSettings();
+        renderAiChatView();
+        showToast('Cleared all AI settings, keys, and chat state', 'ok');
+      },
+    });
   });
 
   $('ai-test-conn-btn').addEventListener('click', async () => {
     persistActiveKeyFromInput({ showFeedback: false });
     const prov = state.aiConfig.provider;
-    const model = state.aiConfig.model;
+    const model = getEffectiveAiModel();
     const key = state.aiConfig.keys[prov];
     const hint = $('ai-test-result');
 
@@ -3860,13 +4332,17 @@ function bindEvents() {
 
 // Render AI Settings Panel
 function renderAiSettings() {
-  const { provider, model, keys } = state.aiConfig;
+  const { provider, model, customModel, keys } = state.aiConfig;
   const provMeta = AI_PROVIDERS[provider] || AI_PROVIDERS.anthropic;
   $('ai-provider-select').value = provMeta.id;
   $('ai-model-select').innerHTML = provMeta.models
     .map((m) => `<option value="${m.id}">${m.label}</option>`)
     .join('');
   $('ai-model-select').value = model;
+  const customInp = $('ai-custom-model-input');
+  if (customInp && customInp.value !== (customModel || '')) {
+    customInp.value = customModel || '';
+  }
   const provLabel =
     provider === 'gemini'
       ? 'Google Gemini'
@@ -3895,13 +4371,14 @@ function renderAiSettings() {
 
 // Render AI Chat View
 function renderAiChatView() {
-  const { provider, model, keys, privacyAck } = state.aiConfig;
+  const { provider, keys, privacyAck } = state.aiConfig;
+  const effectiveModel = getEffectiveAiModel();
   const hasKey = Boolean(keys[provider]);
 
   $('ai-privacy-gate').classList.toggle('hidden', privacyAck);
   $('ai-no-key-notice').classList.toggle('hidden', hasKey);
   $('ai-preset-buying-btn').classList.toggle('hidden', state.settings.sessionPurpose !== 'buying');
-  $('ai-answering-with').textContent = `Answering with ${getModelDisplayName(provider, model)}`;
+  $('ai-answering-with').textContent = `Answering with ${getModelDisplayName(provider, effectiveModel)}`;
 
   $('ai-attachment-status').textContent = state.aiPendingAttachment ? state.aiPendingAttachment.label : '';
 
@@ -3962,7 +4439,8 @@ function buildFullSystemPromptForChat() {
 }
 
 async function sendAiChatMessage(userQuestion) {
-  const { provider, model, keys, privacyAck } = state.aiConfig;
+  const { provider, keys, privacyAck } = state.aiConfig;
+  const model = getEffectiveAiModel();
   const apiKey = keys[provider];
 
   if (!privacyAck) {
@@ -4049,6 +4527,7 @@ async function sendAiChatMessage(userQuestion) {
 function init() {
   rebuildPidMap();
   loadSavedState();
+  applyTheme(state.settings.theme);
 
   const pairedFromQr = consumeAiPairingHash();
   if (pairedFromQr) {
@@ -4056,6 +4535,12 @@ function init() {
     if (navigator.storage?.persist) {
       navigator.storage.persist().catch(() => {});
     }
+  }
+
+  // Collapse the 3-step KOEO onboarding block on narrow mobile screens so Connect buttons stay cleanly above the fold
+  const stepsDisclosure = $('start-steps-disclosure');
+  if (stepsDisclosure && window.innerWidth < 768) {
+    stepsDisclosure.open = false;
   }
 
   // Populate simulator scenarios

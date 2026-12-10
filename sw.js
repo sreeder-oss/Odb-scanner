@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bayscope-shell-v22';
+const CACHE_NAME = 'bayscope-shell-v23';
 
 const APP_SHELL_ASSETS = [
   './',

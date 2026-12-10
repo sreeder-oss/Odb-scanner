@@ -435,11 +435,189 @@ export function computeBaselineComparison(currentStats, baseline) {
   return rows;
 }
 
+function computeMedian(sortedValues) {
+  if (!sortedValues || sortedValues.length === 0) return null;
+  const mid = Math.floor(sortedValues.length / 2);
+  if (sortedValues.length % 2 === 1) return sortedValues[mid];
+  return (sortedValues[mid - 1] + sortedValues[mid]) / 2;
+}
+
+/**
+ * Trim trailing rows where every recorded PID is null/empty (and no marked event is present),
+ * while preserving true elapsed_s from records[0].ts and reporting active data cutoff.
+ */
+export function trimTrailingEmptyRows(records, pidIds = []) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return { trimmedRecords: [], trimmedCount: 0, activeCutoffSec: null, totalDurationSec: 0 };
+  }
+  const t0 = records[0].ts;
+  const totalDurationSec = records.length > 1
+    ? roundTo((records[records.length - 1].ts - t0) / 1000, 2)
+    : 0;
+
+  let lastValidIdx = -1;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const row = records[i];
+    if (row?.event && String(row.event).trim() !== '') {
+      lastValidIdx = i;
+      break;
+    }
+    const vals = row?.values || {};
+    const keysToCheck = pidIds.length > 0 ? pidIds : Object.keys(vals);
+    const hasValue = keysToCheck.some((id) => {
+      const v = vals[id];
+      return v !== null && v !== undefined && Number.isFinite(v);
+    });
+    if (hasValue) {
+      lastValidIdx = i;
+      break;
+    }
+  }
+
+  if (lastValidIdx < 0) {
+    return {
+      trimmedRecords: [],
+      trimmedCount: records.length,
+      activeCutoffSec: 0,
+      totalDurationSec,
+    };
+  }
+
+  const trimmedRecords = records.slice(0, lastValidIdx + 1);
+  const trimmedCount = records.length - trimmedRecords.length;
+  const activeCutoffSec = roundTo((records[lastValidIdx].ts - t0) / 1000, 2);
+  return { trimmedRecords, trimmedCount, activeCutoffSec, totalDurationSec };
+}
+
+/**
+ * Auto-compute per-channel statistics (samples, coverage %, min, median, max, std)
+ * and data-quality flags: UNSUPPORTED (0 samples), SPARSE (<20% coverage),
+ * STALE / PEGGED (std === 0 over >10s on non-slow-moving active sensors), Stationary, or Normal.
+ */
+export function analyzeChannelQuality(records, pidIds, pidMap) {
+  const totalRows = Array.isArray(records) ? records.length : 0;
+  const t0 = totalRows > 0 ? records[0].ts : 0;
+  const channels = [];
+  const unpopulatedPids = [];
+  const sparsePids = [];
+  const stalePids = [];
+
+  for (const pidId of pidIds || []) {
+    const meta = pidMap?.get(pidId);
+    const shortName = meta?.shortName || pidId;
+    const unit = meta?.unit || '';
+    const decimals = meta?.decimals ?? 1;
+
+    const vals = [];
+    let firstTs = null;
+    let lastTs = null;
+    let sum = 0;
+    let min = Infinity;
+    let max = -Infinity;
+
+    for (const row of records || []) {
+      const v = row?.values?.[pidId];
+      if (v !== null && v !== undefined && Number.isFinite(v)) {
+        vals.push(v);
+        sum += v;
+        if (v < min) min = v;
+        if (v > max) max = v;
+        if (firstTs === null) firstTs = row.ts;
+        lastTs = row.ts;
+      }
+    }
+
+    const samples = vals.length;
+    const coveragePct = totalRows > 0 ? roundTo((samples / totalRows) * 100, 1) : 0;
+
+    if (samples === 0) {
+      unpopulatedPids.push(`${shortName} (${pidId})`);
+      channels.push({
+        pidHex: pidId,
+        shortName,
+        name: meta?.name || pidId,
+        unit,
+        decimals,
+        samples: 0,
+        coveragePct: 0,
+        min: null,
+        median: null,
+        avg: null,
+        max: null,
+        std: null,
+        spanSec: 0,
+        flag: 'UNSUPPORTED',
+      });
+      continue;
+    }
+
+    const sorted = [...vals].sort((a, b) => a - b);
+    const median = computeMedian(sorted);
+    const avg = sum / samples;
+    const variance = vals.reduce((acc, x) => acc + (x - avg) ** 2, 0) / samples;
+    const std = Math.sqrt(variance);
+    const spanSec = firstTs !== null && lastTs !== null ? roundTo((lastTs - firstTs) / 1000, 2) : 0;
+    const firstSec = firstTs !== null ? roundTo((firstTs - t0) / 1000, 2) : 0;
+
+    let flag = 'Normal';
+    const isParkedZero =
+      (pidId === '010D' && min === 0 && max === 0) ||
+      (pidId === '010C' && min === 0 && max === 0);
+
+    if (isParkedZero && pidId === '010D') {
+      flag = 'Stationary';
+    } else if (min === max && spanSec > 10 && samples >= 5 && !isSlowMovingPid(pidId) && !isParkedZero) {
+      flag = 'STALE / PEGGED';
+      stalePids.push({
+        pidHex: pidId,
+        label: `${shortName} (${pidId})`,
+        value: `${min.toFixed(decimals)} ${unit}`.trim(),
+        fromSec: firstSec,
+        samples,
+      });
+    } else if (totalRows >= 5 && coveragePct < 20) {
+      flag = 'SPARSE';
+      sparsePids.push(`${shortName} (${pidId}, ${samples} samples / ${coveragePct}%)`);
+    }
+
+    channels.push({
+      pidHex: pidId,
+      shortName,
+      name: meta?.name || pidId,
+      unit,
+      decimals,
+      samples,
+      coveragePct,
+      min,
+      median,
+      avg,
+      max,
+      std,
+      spanSec,
+      flag,
+    });
+  }
+
+  return { channels, unpopulatedPids, sparsePids, stalePids };
+}
+
+function formatDtcSnapshotSummary(snap) {
+  if (!snap) return null;
+  const mil = snap.milOn === null || snap.milOn === undefined ? 'Unknown' : (snap.milOn ? 'ON' : 'OFF');
+  const all = [
+    ...(snap.dtcs?.stored || []).map((c) => `${c}(stored)`),
+    ...(snap.dtcs?.pending || []).map((c) => `${c}(pending)`),
+    ...(snap.dtcs?.permanent || []).map((c) => `${c}(permanent)`),
+  ];
+  return `MIL ${mil} | DTCs: ${all.length ? all.join(', ') : 'None'}`;
+}
+
 export function buildCsvContent({
   records,
   recordedPidIds,
   pidMap,
   vehicleInfo,
+  sessionStartDtcSnapshot = null,
   profileLabel,
   activeProfile = null,
   adapterInfo = null,
@@ -453,64 +631,119 @@ export function buildCsvContent({
   targetAiHz = 1.5,
   maxAiRows = 600,
 }) {
-  const exportRows = aiSized
-    ? downsampleRecordsForAi(records, { targetHz: targetAiHz, maxRows: maxAiRows })
-    : records;
+  // Trim trailing null rows after last valid sensor reading while keeping true elapsed_s
+  const { trimmedRecords, trimmedCount, activeCutoffSec, totalDurationSec } = trimTrailingEmptyRows(
+    records,
+    recordedPidIds
+  );
+  const workingRecords = trimmedRecords.length > 0 ? trimmedRecords : records;
 
-  const durationS = records.length > 1
-    ? ((records[records.length - 1].ts - records[0].ts) / 1000).toFixed(1)
+  const exportRows = aiSized
+    ? downsampleRecordsForAi(workingRecords, { targetHz: targetAiHz, maxRows: maxAiRows })
+    : workingRecords;
+
+  const durationS = workingRecords.length > 1
+    ? ((workingRecords[workingRecords.length - 1].ts - workingRecords[0].ts) / 1000).toFixed(1)
     : '0.0';
-  const durationNum = records.length > 1
-    ? Math.max(0.1, (records[records.length - 1].ts - records[0].ts) / 1000)
+  const durationNum = workingRecords.length > 1
+    ? Math.max(0.1, (workingRecords[workingRecords.length - 1].ts - workingRecords[0].ts) / 1000)
     : 0;
   const exportedHz = durationNum > 0 && exportRows.length > 1
     ? (exportRows.length - 1) / durationNum
     : samplingRateHz || 0;
 
+  const quality = analyzeChannelQuality(workingRecords, recordedPidIds, pidMap);
+  const stalePidSet = new Set(quality.stalePids.map((s) => s.pidHex));
+
   const readinessSummary = vehicleInfo?.monitors?.length
     ? vehicleInfo.monitors.map((m) => `${m.name}:${m.ready ? 'Ready' : 'NotReady'}`).join('; ')
     : 'Not read';
 
+  const storedDtcs = vehicleInfo?.dtcs?.stored || [];
+  const pendingDtcs = vehicleInfo?.dtcs?.pending || [];
+  const permanentDtcs = vehicleInfo?.dtcs?.permanent || [];
   const allDtcs = [
-    ...(vehicleInfo?.dtcs?.stored || []).map((c) => `${c}(stored)`),
-    ...(vehicleInfo?.dtcs?.pending || []).map((c) => `${c}(pending)`),
-    ...(vehicleInfo?.dtcs?.permanent || []).map((c) => `${c}(permanent)`),
+    ...storedDtcs.map((c) => `${c}(stored)`),
+    ...pendingDtcs.map((c) => `${c}(pending)`),
+    ...permanentDtcs.map((c) => `${c}(permanent)`),
   ];
 
   const lines = [];
-  lines.push('# BayScope OBD-II Diagnostic Export');
+  lines.push('# BayScope OBD-II Diagnostic Export (Reorganized Specification)');
   if (isSimulatedSession) {
     lines.push('# WARNING: SIMULATED DATA — GENERATED BY VEHICLE SIMULATOR, NOT A REAL CAR');
   }
+  lines.push('# === 1. Session & Vehicle Identity ===');
   lines.push(`# Exported: ${new Date().toISOString()}`);
   lines.push(`# Simulated Session: ${isSimulatedSession ? 'YES (SIMULATED)' : 'NO (REAL ADAPTER)'}`);
+  lines.push(`# Session Purpose: ${sessionPurpose === 'buying' ? 'Buying / Pre-purchase test drive' : 'Own vehicle diagnosis'}`);
   if (captureMode) {
     lines.push('# Capture Mode: cold-start/creep');
   }
+  lines.push(`# Vehicle Profile: ${profileLabel}`);
   lines.push(`# VIN: ${vehicleInfo?.vin || 'Unavailable'}`);
   lines.push(`# Decoded Make / Year: ${[vehicleInfo?.make, vehicleInfo?.year].filter(Boolean).join(' ') || 'Unknown'}`);
-  lines.push(`# Vehicle Profile: ${profileLabel}`);
   lines.push(`# Diagnostic Profile: ${activeProfile ? `${activeProfile.name} (${activeProfile.category || 'custom'})` : 'Custom layout'}`);
   lines.push(`# Adapter Identity (ATI): ${adapterInfo?.identity || (isSimulatedSession ? 'BayScope Simulator' : 'Unknown')}`);
   lines.push(`# Adapter Protocol (ATDPN): ${adapterInfo?.protocol || (isSimulatedSession ? 'Simulated CAN' : 'Unknown')}`);
   lines.push(`# Adapter TX Delay (ms): ${adapterInfo?.txDelayMs ?? 'N/A'}`);
+  lines.push(`# Drive Conditions & User Notes: ${(userNotes || 'None').replace(/\r?\n/g, ' ')}`);
+
+  lines.push('# === 2. Fault Codes & Readiness Snapshot ===');
   lines.push(`# MIL (Check Engine Light): ${vehicleInfo?.milOn ? 'ON' : 'OFF'}`);
   lines.push(`# DTC Count (0101): ${vehicleInfo?.dtcCount ?? 'Unknown'}`);
+  lines.push(`# Active DTCs (Mode 03): ${storedDtcs.length ? storedDtcs.join(', ') : 'None'}`);
+  lines.push(`# Pending DTCs (Mode 07): ${pendingDtcs.length ? pendingDtcs.join(', ') : 'None'}`);
+  lines.push(`# Permanent DTCs (Mode 0A): ${permanentDtcs.length ? permanentDtcs.join(', ') : 'None'}`);
   lines.push(`# DTCs (03/07/0A): ${allDtcs.length ? allDtcs.join(', ') : 'None'}`);
+  if (sessionStartDtcSnapshot) {
+    const startDesc = formatDtcSnapshotSummary(sessionStartDtcSnapshot);
+    const endDesc = formatDtcSnapshotSummary(vehicleInfo);
+    lines.push(`# Session Start MIL / DTCs: ${startDesc}`);
+    lines.push(`# Session End MIL / DTCs: ${endDesc}`);
+  }
   lines.push(`# Readiness Monitors: ${readinessSummary}`);
   lines.push(`# Distance Since Clear (km): ${vehicleInfo?.distanceSinceClear ?? 'Unknown'}`);
   lines.push(`# Warm-ups Since Clear: ${vehicleInfo?.warmupsSinceClear ?? 'Unknown'}`);
   lines.push(`# Distance With MIL On (km): ${vehicleInfo?.distanceWithMil ?? 'Unknown'}`);
-  lines.push(`# Session Purpose: ${sessionPurpose === 'buying' ? 'Buying / Pre-purchase test drive' : 'Own vehicle diagnosis'}`);
-  lines.push(`# Drive Conditions & User Notes: ${(userNotes || 'None').replace(/\r?\n/g, ' ')}`);
+
+  lines.push('# === 3. Telemetry Health & Data Quality Flags ===');
   lines.push(`# Raw Sample Count: ${records.length}`);
   lines.push(`# Exported Sample Count: ${exportRows.length}`);
   lines.push(`# Duration (s): ${durationS}`);
   lines.push(`# Raw Sampling Rate (Hz): ${samplingRateHz ? samplingRateHz.toFixed(2) : '0.00'}`);
   lines.push(`# Exported Effective Rate (Hz): ${exportedHz.toFixed(2)}`);
   lines.push(`# AI-Sized Export: ${aiSized ? `YES (~${targetAiHz} Hz, max ${maxAiRows} rows, all marked events preserved)` : 'NO (full resolution)'}`);
+  if (trimmedCount > 0) {
+    lines.push(`# Active Data Cutoff: Telemetry stopped updating at ${activeCutoffSec}s (trimmed ${trimmedCount} empty trailing row(s) up to ${totalDurationSec}s)`);
+  }
+  if (quality.stalePids.length > 0) {
+    const staleDesc = quality.stalePids
+      .map((s) => `${s.label} locked at ${s.value} from ${s.fromSec}s (${s.samples}/${s.samples} identical)`)
+      .join('; ');
+    lines.push(`# Stale / Pegged Sensor Alert: ${staleDesc}`);
+  }
+  if (quality.unpopulatedPids.length > 0) {
+    lines.push(`# Unpopulated PIDs (0 samples): ${quality.unpopulatedPids.join(', ')}`);
+  }
+  if (quality.sparsePids.length > 0) {
+    lines.push(`# Sparse PIDs (<20% coverage): ${quality.sparsePids.join(', ')}`);
+  }
   if (pidHealthTracker?.toCsvHeaderLine) {
     lines.push(pidHealthTracker.toCsvHeaderLine(pidMap));
+  }
+
+  lines.push('# === 4. Channel Summary Statistics ===');
+  lines.push('# Channel (PID) | Samples | Coverage | Min | Median | Max | Flag');
+  for (const ch of quality.channels) {
+    if (ch.samples === 0) {
+      lines.push(`# ${ch.shortName} (${ch.pidHex}) | 0 | 0.0% | - | - | - | ${ch.flag}`);
+    } else {
+      const u = ch.unit ? ` ${ch.unit}` : '';
+      lines.push(
+        `# ${ch.shortName} (${ch.pidHex}) | ${ch.samples} | ${ch.coveragePct.toFixed(1)}% | ${ch.min.toFixed(ch.decimals)}${u} | ${ch.median.toFixed(ch.decimals)}${u} | ${ch.max.toFixed(ch.decimals)}${u} | ${ch.flag}`
+      );
+    }
   }
 
   const unitList = recordedPidIds
@@ -526,23 +759,32 @@ export function buildCsvContent({
     const m = pidMap.get(id);
     return m ? `${m.shortName} (${m.unit})` : id;
   });
-  lines.push(['timestamp', 'elapsed_s', 'simulated', ...pidHeaders, 'event'].map(escapeCsvCell).join(','));
+  lines.push(['timestamp', 'elapsed_s', 'simulated', ...pidHeaders, 'data_quality', 'event'].map(escapeCsvCell).join(','));
 
   const t0 = records.length > 0 ? records[0].ts : Date.now();
   for (const row of exportRows) {
     const elapsed = ((row.ts - t0) / 1000).toFixed(2);
     const simCell = row.simulated ? 'yes' : 'no';
+    let populatedInRow = 0;
+    const rowFlags = [];
     const cells = recordedPidIds.map((id) => {
       const val = row.values[id];
       if (val === null || val === undefined || !Number.isFinite(val)) return '';
+      populatedInRow++;
+      if (stalePidSet.has(id)) rowFlags.push(`stale:${id}`);
       const meta = pidMap.get(id);
       return meta ? val.toFixed(meta.decimals) : String(val);
     });
+    const dqCell = populatedInRow === 0
+      ? 'empty'
+      : (rowFlags.length > 0 ? rowFlags.join(';') : 'ok');
+
     lines.push([
       new Date(row.ts).toISOString(),
       elapsed,
       simCell,
       ...cells,
+      dqCell,
       row.event || '',
     ].map(escapeCsvCell).join(','));
   }
@@ -555,6 +797,7 @@ export function buildAiPrompt({
   recordedPidIds,
   pidMap,
   vehicleInfo,
+  sessionStartDtcSnapshot = null,
   profileLabel,
   activeProfile = null,
   adapterInfo = null,
@@ -565,14 +808,17 @@ export function buildAiPrompt({
   isSimulatedSession,
   samplingRateHz,
 }) {
-  const stats = computeSessionStats(records, recordedPidIds, pidMap);
-  const eventWindows = extractMarkedMomentWindows(records, recordedPidIds, pidMap, {
+  const { trimmedRecords, trimmedCount, activeCutoffSec } = trimTrailingEmptyRows(records, recordedPidIds);
+  const workingRecords = trimmedRecords.length > 0 ? trimmedRecords : records;
+  const stats = computeSessionStats(workingRecords, recordedPidIds, pidMap);
+  const quality = analyzeChannelQuality(workingRecords, recordedPidIds, pidMap);
+  const eventWindows = extractMarkedMomentWindows(workingRecords, recordedPidIds, pidMap, {
     windowBeforeSec: 8,
     windowAfterSec: 8,
     maxRowsPerWindow: 40,
   });
-  const durationS = records.length > 1
-    ? ((records[records.length - 1].ts - records[0].ts) / 1000).toFixed(1)
+  const durationS = workingRecords.length > 1
+    ? ((workingRecords[workingRecords.length - 1].ts - workingRecords[0].ts) / 1000).toFixed(1)
     : '0.0';
 
   const stored = vehicleInfo?.dtcs?.stored || [];
@@ -607,11 +853,24 @@ export function buildAiPrompt({
   lines.push(`Stored DTCs (Mode 03): ${stored.length ? stored.join(', ') : 'None'}`);
   lines.push(`Pending DTCs (Mode 07): ${pending.length ? pending.join(', ') : 'None'}`);
   lines.push(`Permanent DTCs (Mode 0A): ${permanent.length ? permanent.join(', ') : 'None'}`);
+  if (sessionStartDtcSnapshot) {
+    lines.push(`Session Start Snapshot: ${formatDtcSnapshotSummary(sessionStartDtcSnapshot)}`);
+    lines.push(`Session End Snapshot: ${formatDtcSnapshotSummary(vehicleInfo)}`);
+  }
   lines.push(`Readiness Monitors: ${readinessLine}`);
   lines.push(`Distance / Warm-ups since codes cleared: ${vehicleInfo?.distanceSinceClear ?? 'Unknown'} km / ${vehicleInfo?.warmupsSinceClear ?? 'Unknown'} warm-ups`);
-  lines.push(`Session Length: ${records.length} samples over ${durationS}s (~${samplingRateHz ? samplingRateHz.toFixed(2) : '0.00'} Hz)`);
+  lines.push(`Session Length: ${workingRecords.length} active samples over ${durationS}s (~${samplingRateHz ? samplingRateHz.toFixed(2) : '0.00'} Hz)${trimmedCount > 0 ? ` [trimmed ${trimmedCount} empty trailing rows after ${activeCutoffSec}s]` : ''}`);
   if (pidHealthTracker?.toSummaryString) {
     lines.push(`Telemetry Health: ${pidHealthTracker.toSummaryString(pidMap)}`);
+  }
+  if (quality.stalePids.length > 0) {
+    lines.push(`Stale / Pegged Channels: ${quality.stalePids.map((s) => `${s.label} locked at ${s.value} from ${s.fromSec}s`).join('; ')}`);
+  }
+  if (quality.unpopulatedPids.length > 0) {
+    lines.push(`Unpopulated PIDs (0 samples): ${quality.unpopulatedPids.join(', ')}`);
+  }
+  if (quality.sparsePids.length > 0) {
+    lines.push(`Sparse PIDs (<20% coverage): ${quality.sparsePids.join(', ')}`);
   }
   if (userNotes && userNotes.trim()) {
     lines.push(`Driver / Buyer Notes: ${userNotes.trim()}`);

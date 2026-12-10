@@ -5,11 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>BayScope OBD-II — Live Vehicle Diagnostics</title>
   <meta name="description" content="Phone-first ELM327 OBD-II diagnostic PWA for live engine data, trouble codes, pre-purchase test drives, and AI-ready diagnostic exports." />
-  <meta property="og:title" content="BayScope OBD-II" />
+  <meta property="og:title" content="BayScope OBD-II — Live Vehicle Diagnostics" />
   <meta property="og:description" content="Direct browser-to-ELM327 OBD-II live telemetry, DTC diagnostics, and AI-ready test drive logs." />
   <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://sreeder-oss.github.io/Odb-scanner/icons/og-preview.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="BayScope OBD-II — Live Vehicle Diagnostics" />
+  <meta name="twitter:description" content="Direct browser-to-ELM327 OBD-II live telemetry, DTC diagnostics, and AI-ready test drive logs." />
+  <meta name="twitter:image" content="https://sreeder-oss.github.io/Odb-scanner/icons/og-preview.png" />
 
-  <meta name="theme-color" content="#0b0e14" />
+  <meta name="theme-color" content="#090c12" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -21,7 +28,7 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
@@ -42,7 +49,8 @@
       </div>
 
       <div class="topbar-actions">
-        <button id="pwa-install-btn" class="btn btn-subtle hidden" type="button">Install App</button>
+        <button id="theme-toggle-btn" class="btn btn-subtle btn-sm" type="button" aria-label="Toggle Daylight Cabin theme" title="Switch between Dark Garage and Daylight Cabin theme">Daylight</button>
+        <button id="pwa-install-btn" class="btn btn-subtle btn-sm hidden" type="button">Install App</button>
         <button id="topbar-disconnect-btn" class="btn btn-danger hidden" type="button">Disconnect</button>
       </div>
     </header>
@@ -74,18 +82,23 @@
         </div>
 
         <nav class="drawer-nav" id="drawer-nav">
-          <button class="nav-item active" data-view="dashboard" type="button">Dashboard</button>
-          <button class="nav-item" data-view="variables" type="button">Variables</button>
-          <button class="nav-item" data-view="presets" type="button">Scan targets</button>
-          <button class="nav-item" data-view="vehicle" type="button">Vehicle profile</button>
-          <button class="nav-item" data-view="dtcs" type="button">Trouble codes</button>
-          <button class="nav-item" data-view="custom-pids" type="button">Custom PIDs</button>
-          <button class="nav-item" data-view="terminal" type="button">Terminal log</button>
-          <button class="nav-item" data-view="export" type="button">Data &amp; export</button>
-          <button class="nav-item" data-view="ai" type="button">AI Assistant</button>
-          <button class="nav-item" data-view="settings" type="button">Settings</button>
-          <button class="nav-item" data-view="guide" type="button">Field guide</button>
-          <button class="nav-item" data-view="about" type="button">About</button>
+          <div class="nav-group-label">Live Drive</div>
+          <button class="nav-item active" data-view="dashboard" type="button"><span>Dashboard</span><span id="nav-badge-dashboard" class="nav-badge hidden"></span></button>
+          <button class="nav-item" data-view="presets" type="button"><span>Scan targets</span></button>
+          <button class="nav-item" data-view="dtcs" type="button"><span>Trouble codes</span><span id="nav-badge-dtcs" class="nav-badge nav-badge-warn hidden"></span></button>
+          <button class="nav-item" data-view="terminal" type="button"><span>Terminal log</span></button>
+
+          <div class="nav-group-label">Vehicle Setup</div>
+          <button class="nav-item" data-view="vehicle" type="button"><span>Vehicle profile</span></button>
+          <button class="nav-item" data-view="variables" type="button"><span>Variables</span></button>
+          <button class="nav-item" data-view="custom-pids" type="button"><span>Custom PIDs</span></button>
+
+          <div class="nav-group-label">Analysis &amp; Help</div>
+          <button class="nav-item" data-view="export" type="button"><span>Data &amp; export</span><span id="nav-badge-export" class="nav-badge hidden"></span></button>
+          <button class="nav-item" data-view="ai" type="button"><span>AI Assistant</span></button>
+          <button class="nav-item" data-view="guide" type="button"><span>Field guide</span></button>
+          <button class="nav-item" data-view="settings" type="button"><span>Settings</span></button>
+          <button class="nav-item" data-view="about" type="button"><span>About</span></button>
         </nav>
 
         <div class="drawer-footer">
@@ -104,50 +117,7 @@
                 <h1>Start here</h1>
                 <button class="btn btn-subtle btn-sm guide-help-btn" data-guide-chapter="quickstart" type="button" aria-label="Open Quick Start field guide">Guide ?</button>
               </div>
-              <p class="subtext">Connect directly to an ELM327 OBD-II adapter in your car, or launch the simulator to practice.</p>
-            </div>
-
-            <ol class="start-steps">
-              <li>
-                <span class="step-num">1</span>
-                <div>
-                  <strong>Plug in your ELM327 adapter</strong>
-                  <p>Plug your ELM327 adapter firmly into the OBD-II port under the dash.</p>
-                </div>
-              </li>
-              <li>
-                <span class="step-num">2</span>
-                <div>
-                  <strong>Turn key to ON (KOEO), choose target &amp; connect</strong>
-                  <p>Turn the key to ON (Key On, Engine Off — KOEO) to power the ECU, then connect your adapter and arm <em>Cold start / creep capture</em> or choose your <em>Scan target</em> <strong>before cranking</strong>.</p>
-                </div>
-              </li>
-              <li>
-                <span class="step-num">3</span>
-                <div>
-                  <strong>Start the engine &amp; mark symptoms</strong>
-                  <p>Start the engine (for a cold start, start immediately after connecting so <code>t=0</code> records cranking and initial idle) and tap <em>Mark moment</em> whenever you feel a symptom.</p>
-                </div>
-              </li>
-            </ol>
-
-            <div class="prestart-config-box">
-              <div class="prestart-target-row">
-                <label for="start-scan-target-select">Scan target (pre-select before cranking):</label>
-                <select id="start-scan-target-select" class="input" aria-label="Pre-select Scan target"></select>
-              </div>
-              <div class="capture-mode-bar">
-                <button id="start-capture-toggle-btn" class="btn btn-secondary" type="button" aria-pressed="false">
-                  Cold start / creep capture
-                </button>
-                <label class="checkbox-label capture-coolant-check">
-                  <input id="start-capture-coolant-toggle" type="checkbox" checked />
-                  <span>Include Coolant (0105)</span>
-                </label>
-                <button id="start-new-capture-btn" class="btn btn-subtle" type="button">
-                  Start new capture
-                </button>
-              </div>
+              <p class="subtext">Plug in your ELM327, turn key to ON (KOEO), choose your diagnostic target, and connect.</p>
             </div>
 
             <div class="connect-actions">
@@ -162,10 +132,56 @@
               </button>
             </div>
 
-            <div class="compatibility-notes">
-              <p><strong>Classic Bluetooth pairing:</strong> Pair the adapter in your phone or computer's Bluetooth settings first (PIN is usually <code>1234</code> or <code>0000</code>), then tap <em>Connect: Classic / USB</em>.</p>
-              <p><strong>Browser &amp; adapter limits:</strong> Requires <strong>HTTPS</strong> and <strong>Chrome or Edge</strong> (desktop or Android). <strong>WiFi ELM327 adapters are unsupported</strong> — browsers cannot open raw TCP sockets to 192.168.0.10. Never operate the screen while moving.</p>
+            <div class="prestart-config-box">
+              <div class="prestart-target-row">
+                <label for="start-scan-target-select">Scan target (pre-select before cranking):</label>
+                <select id="start-scan-target-select" class="input" aria-label="Pre-select Scan target"></select>
+              </div>
+              <div class="capture-mode-bar">
+                <button id="start-capture-toggle-btn" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">
+                  Cold start / creep capture
+                </button>
+                <label class="checkbox-label capture-coolant-check">
+                  <input id="start-capture-coolant-toggle" type="checkbox" checked />
+                  <span>Include Coolant (0105)</span>
+                </label>
+                <button id="start-new-capture-btn" class="btn btn-subtle btn-sm" type="button">
+                  Start new capture
+                </button>
+              </div>
             </div>
+
+            <details id="start-steps-disclosure" class="start-steps-disclosure" open>
+              <summary>3-step KOEO connection checklist &amp; adapter notes</summary>
+              <ol class="start-steps">
+                <li>
+                  <span class="step-num">1</span>
+                  <div>
+                    <strong>Plug in your ELM327 adapter</strong>
+                    <p>Plug your ELM327 adapter firmly into the OBD-II port under the dash.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">2</span>
+                  <div>
+                    <strong>Turn key to ON (KOEO), choose target &amp; connect</strong>
+                    <p>Turn the key to ON (Key On, Engine Off — KOEO) to power the ECU, then connect your adapter and arm <em>Cold start / creep capture</em> or choose your <em>Scan target</em> <strong>before cranking</strong>.</p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">3</span>
+                  <div>
+                    <strong>Start the engine &amp; mark symptoms</strong>
+                    <p>Start the engine (for a cold start, start immediately after connecting so <code>t=0</code> records cranking and initial idle) and tap <em>Mark moment</em> whenever you feel a symptom.</p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="compatibility-notes">
+                <p><strong>Classic Bluetooth pairing:</strong> Pair the adapter in your phone or computer's Bluetooth settings first (PIN is usually <code>1234</code> or <code>0000</code>), then tap <em>Connect: Classic / USB</em>.</p>
+                <p><strong>Browser &amp; adapter limits:</strong> Requires <strong>HTTPS</strong> and <strong>Chrome or Edge</strong> (desktop or Android). <strong>WiFi ELM327 adapters are unsupported</strong> — browsers cannot open raw TCP sockets to 192.168.0.10. Never operate the screen while moving.</p>
+              </div>
+            </details>
 
             <div class="sim-scenario-row">
               <label for="sim-scenario-select">Simulator scenario:</label>
@@ -279,12 +295,12 @@
 
           <div class="filter-toolbar">
             <input id="var-search-input" class="input" type="search" placeholder="Filter by name, PID hex (e.g. 010C), or unit…" aria-label="Filter variables" />
-            <div class="segmented-bar" id="var-category-tabs" role="tablist">
-              <button class="seg-btn active" data-cat="all" type="button">All</button>
-              <button class="seg-btn" data-cat="dashboard" type="button">On Dashboard</button>
-              <button class="seg-btn" data-cat="supported" type="button">Your car ✓</button>
-              <button class="seg-btn" data-cat="calculated" type="button">Calculated</button>
-              <button class="seg-btn" data-cat="custom" type="button">Custom</button>
+            <div class="segmented-bar" id="var-category-tabs" role="tablist" aria-label="Variable categories">
+              <button class="seg-btn active" data-cat="all" role="tab" aria-selected="true" type="button">All</button>
+              <button class="seg-btn" data-cat="dashboard" role="tab" aria-selected="false" type="button">On Dashboard</button>
+              <button class="seg-btn" data-cat="supported" role="tab" aria-selected="false" type="button">Your car ✓</button>
+              <button class="seg-btn" data-cat="calculated" role="tab" aria-selected="false" type="button">Calculated</button>
+              <button class="seg-btn" data-cat="custom" role="tab" aria-selected="false" type="button">Custom</button>
             </div>
           </div>
 
@@ -304,12 +320,12 @@
             </div>
           </div>
 
-          <div class="segmented-bar" id="preset-category-tabs" role="tablist">
-            <button class="seg-btn active" data-cat="all" type="button">All</button>
-            <button class="seg-btn" data-cat="symptom" type="button">Symptom</button>
-            <button class="seg-btn" data-cat="maintenance" type="button">Maintenance</button>
-            <button class="seg-btn" data-cat="code" type="button">Code</button>
-            <button class="seg-btn" data-cat="custom" type="button">Custom</button>
+          <div class="segmented-bar" id="preset-category-tabs" role="tablist" aria-label="Scan target categories">
+            <button class="seg-btn active" data-cat="all" role="tab" aria-selected="true" type="button">All</button>
+            <button class="seg-btn" data-cat="symptom" role="tab" aria-selected="false" type="button">Symptom</button>
+            <button class="seg-btn" data-cat="maintenance" role="tab" aria-selected="false" type="button">Maintenance</button>
+            <button class="seg-btn" data-cat="code" role="tab" aria-selected="false" type="button">Code</button>
+            <button class="seg-btn" data-cat="custom" role="tab" aria-selected="false" type="button">Custom</button>
           </div>
 
           <!-- Custom Profile Builder -->
@@ -341,8 +357,11 @@
               </div>
 
               <div class="field" style="margin-top:12px;">
-                <label>Select PIDs (<span id="cprof-pid-count">0 selected</span> · current adapter cap: <span id="cprof-pid-cap">10</span>)</label>
-                <div id="cprof-pid-picker" class="profile-pid-picker"></div>
+                <span class="field-label" id="cprof-pid-group-label">Select PIDs (<span id="cprof-pid-count">0 selected</span> · current adapter cap: <span id="cprof-pid-cap">10</span>)</span>
+                <div class="cprof-picker-toolbar">
+                  <input id="cprof-pid-search" class="input" type="search" placeholder="Filter PIDs by name or hex (e.g. RPM, 010C, STFT)…" aria-label="Filter profile PIDs" />
+                </div>
+                <div id="cprof-pid-picker" class="profile-pid-picker" role="group" aria-labelledby="cprof-pid-group-label"></div>
               </div>
 
               <div class="field" style="margin-top:12px;">
@@ -416,8 +435,8 @@
               </div>
             </div>
             <form id="garage-add-form" class="garage-form">
-              <input id="garage-name-input" class="input" type="text" placeholder="Nickname (e.g. 2018 4Runner SR5)" required />
-              <input id="garage-vin-input" class="input mono" type="text" maxlength="17" placeholder="17-char VIN (auto-filled when connected)" />
+              <input id="garage-name-input" class="input" type="text" placeholder="Nickname (e.g. 2018 4Runner SR5)" aria-label="Vehicle nickname" required />
+              <input id="garage-vin-input" class="input mono" type="text" maxlength="17" placeholder="17-char VIN (auto-filled when connected)" aria-label="17-character Vehicle Identification Number (VIN)" />
               <button class="btn btn-primary" type="submit">Save current setup to garage</button>
             </form>
             <div id="garage-list" class="garage-list"></div>
@@ -613,8 +632,8 @@
             <div class="panel">
               <h2>Session context</h2>
               <div class="field">
-                <label>Session purpose</label>
-                <div class="segmented-bar" id="purpose-selector">
+                <span class="field-label" id="purpose-group-label">Session purpose</span>
+                <div class="segmented-bar" id="purpose-selector" role="group" aria-labelledby="purpose-group-label">
                   <button class="seg-btn active" data-purpose="own" type="button">Own vehicle diagnosis</button>
                   <button class="seg-btn" data-purpose="buying" type="button">Buying / test drive</button>
                 </div>
@@ -712,7 +731,7 @@
             </div>
 
             <div class="ai-model-status">
-              <span id="ai-answering-with" class="muted-meta">Answering with Claude Sonnet 5.5</span>
+              <span id="ai-answering-with" class="muted-meta">Answering with DeepSeek V4.1 Flash (1017)</span>
             </div>
 
             <form id="ai-chat-form" class="ai-chat-form">
@@ -734,7 +753,7 @@
           <div class="view-header">
             <div>
               <h1>Settings</h1>
-              <p class="subtext">Display units, screen wake lock, and offline storage.</p>
+              <p class="subtext">Appearance theme, display units, screen wake lock, and offline storage.</p>
             </div>
             <div class="view-header-actions">
               <button class="btn btn-subtle btn-sm guide-help-btn" data-guide-chapter="settings" type="button" aria-label="Open Settings field guide">Guide ?</button>
@@ -744,10 +763,21 @@
           <div class="panel settings-list">
             <div class="setting-row">
               <div>
-                <strong>Display units</strong>
-                <p class="subtext">Switch dashboard gauges between Metric (°C, km/h, kPa) and Imperial (°F, mph, psi). CSV exports preserve canonical header units.</p>
+                <strong>Cabin appearance theme</strong>
+                <p class="subtext">Switch between Dark Garage mode and high-contrast Daylight Cabin mode for bright sunlight.</p>
               </div>
-              <div class="segmented-bar" id="units-selector">
+              <div class="segmented-bar" id="theme-selector" role="group" aria-label="Cabin appearance theme">
+                <button class="seg-btn active" data-theme="dark" type="button">Dark Garage</button>
+                <button class="seg-btn" data-theme="daylight" type="button">Daylight Cabin</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <strong>Display units</strong>
+                <p class="subtext">Switch dashboard gauges and drive scripts between Metric (°C, km/h, kPa) and Imperial (°F, mph, psi). CSV exports preserve canonical header units.</p>
+              </div>
+              <div class="segmented-bar" id="units-selector" role="group" aria-label="Display units">
                 <button class="seg-btn active" data-units="metric" type="button">Metric</button>
                 <button class="seg-btn" data-units="imperial" type="button">Imperial</button>
               </div>
@@ -817,6 +847,11 @@
                 </div>
                 <span id="ai-key-saved-status" class="field-hint"></span>
               </div>
+            </div>
+
+            <div class="field" style="margin-top:10px;">
+              <label for="ai-custom-model-input">Custom model ID override (optional — leave blank to use dropdown above)</label>
+              <input id="ai-custom-model-input" class="input mono" type="text" placeholder="e.g. deepseek/deepseek-chat or claude-sonnet-4-5" />
             </div>
 
             <div class="inline-actions">
@@ -897,8 +932,8 @@
       </main>
     </div>
 
-    <!-- Floating Ask AI button on Dashboard -->
-    <button id="floating-ask-ai-btn" class="btn btn-primary floating-ask-ai-btn" type="button" aria-label="Open AI Assistant">
+    <!-- Floating Ask AI button on Dashboard (shown only on Dashboard when session data or DTCs exist) -->
+    <button id="floating-ask-ai-btn" class="btn btn-primary floating-ask-ai-btn hidden" type="button" aria-label="Open AI Assistant">
       Ask AI
     </button>
   </div>
