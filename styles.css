@@ -952,9 +952,33 @@ code {
   color: var(--danger);
 }
 
+.dashboard-pids-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+.dashboard-pids-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.gauge-card.gauge-preview {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  opacity: 0.94;
+}
+.gauge-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .gauge-help-btn {
-  min-width: 36px;
-  min-height: 36px;
+  min-width: 34px;
+  min-height: 34px;
   border-radius: 8px;
   border: 1px solid var(--border-hairline);
   background: transparent;
@@ -969,6 +993,50 @@ code {
   justify-content: center;
 }
 .gauge-help-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.gauge-remove-btn:hover { color: var(--danger); border-color: rgba(239, 68, 68, 0.5); }
+
+.variables-dash-bar {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+}
+.variables-dash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pid-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pid-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.pid-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 50%;
+}
+.pid-chip-remove:hover {
+  color: var(--danger);
+  background: rgba(239, 68, 68, 0.14);
+}
 
 .gauge-value-row {
   display: flex;

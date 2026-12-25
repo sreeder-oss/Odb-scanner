@@ -134,7 +134,7 @@
 
             <div class="prestart-config-box">
               <div class="prestart-target-row">
-                <label for="start-scan-target-select">Scan target (pre-select before cranking):</label>
+                <label for="start-scan-target-select">Scan target:</label>
                 <select id="start-scan-target-select" class="input" aria-label="Pre-select Scan target"></select>
               </div>
               <div class="capture-mode-bar">
@@ -143,7 +143,7 @@
                 </button>
                 <label class="checkbox-label capture-coolant-check">
                   <input id="start-capture-coolant-toggle" type="checkbox" checked />
-                  <span>Include Coolant (0105)</span>
+                  <span>Include Coolant</span>
                 </label>
                 <button id="start-new-capture-btn" class="btn btn-subtle btn-sm" type="button">
                   Start new capture
@@ -151,35 +151,34 @@
               </div>
             </div>
 
-            <details id="start-steps-disclosure" class="start-steps-disclosure" open>
-              <summary>3-step KOEO connection checklist &amp; adapter notes</summary>
+            <details id="start-steps-disclosure" class="start-steps-disclosure">
+              <summary>Connection guide &amp; adapter notes</summary>
               <ol class="start-steps">
                 <li>
                   <span class="step-num">1</span>
                   <div>
                     <strong>Plug in your ELM327 adapter</strong>
-                    <p>Plug your ELM327 adapter firmly into the OBD-II port under the dash.</p>
+                    <p>Seat it firmly in the OBD-II port under the dash.</p>
                   </div>
                 </li>
                 <li>
                   <span class="step-num">2</span>
                   <div>
-                    <strong>Turn key to ON (KOEO), choose target &amp; connect</strong>
-                    <p>Turn the key to ON (Key On, Engine Off — KOEO) to power the ECU, then connect your adapter and arm <em>Cold start / creep capture</em> or choose your <em>Scan target</em> <strong>before cranking</strong>.</p>
+                    <strong>Turn key ON (KOEO) &amp; connect</strong>
+                    <p>Power the ECU before cranking, then pick your Scan target or cold-start capture.</p>
                   </div>
                 </li>
                 <li>
                   <span class="step-num">3</span>
                   <div>
-                    <strong>Start the engine &amp; mark symptoms</strong>
-                    <p>Start the engine (for a cold start, start immediately after connecting so <code>t=0</code> records cranking and initial idle) and tap <em>Mark moment</em> whenever you feel a symptom.</p>
+                    <strong>Start engine &amp; mark symptoms</strong>
+                    <p>Tap <em>Mark moment</em> whenever you feel a stutter or shudder.</p>
                   </div>
                 </li>
               </ol>
 
               <div class="compatibility-notes">
-                <p><strong>Classic Bluetooth pairing:</strong> Pair the adapter in your phone or computer's Bluetooth settings first (PIN is usually <code>1234</code> or <code>0000</code>), then tap <em>Connect: Classic / USB</em>.</p>
-                <p><strong>Browser &amp; adapter limits:</strong> Requires <strong>HTTPS</strong> and <strong>Chrome or Edge</strong> (desktop or Android). <strong>WiFi ELM327 adapters are unsupported</strong> — browsers cannot open raw TCP sockets to 192.168.0.10. Never operate the screen while moving.</p>
+                <p><strong>Classic Bluetooth:</strong> Pair in OS Bluetooth settings first (PIN <code>1234</code> / <code>0000</code>), then tap <em>Connect: Classic / USB</em>. Requires <strong>HTTPS</strong> and <strong>Chrome/Edge</strong>; WiFi ELM327 adapters are unsupported.</p>
               </div>
             </details>
 
@@ -224,7 +223,7 @@
                 <button id="dash-capture-toggle-btn" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">Cold start / creep capture</button>
                 <label class="checkbox-label capture-coolant-check">
                   <input id="dash-capture-coolant-toggle" type="checkbox" checked />
-                  <span>Include Coolant (0105)</span>
+                  <span>Include Coolant</span>
                 </label>
                 <button id="dash-new-capture-btn" class="btn btn-subtle btn-sm" type="button">Start new capture</button>
                 <button id="dash-save-baseline-btn" class="btn btn-subtle btn-sm" type="button">Save baseline</button>
@@ -276,6 +275,15 @@
             </div>
           </div>
 
+          <!-- Toggled PIDs Dashboard Header (always visible, live or idle preview) -->
+          <div id="dashboard-pids-head" class="dashboard-pids-head">
+            <div class="dashboard-pids-meta">
+              <h2>Dashboard gauges</h2>
+              <span id="dash-pid-count-label" class="muted-meta tabular">6 / 10 PIDs</span>
+            </div>
+            <button id="dash-edit-pids-btn" class="btn btn-subtle btn-sm" type="button">+ Toggle PIDs</button>
+          </div>
+
           <!-- Gauge Cards Grid (Max 10, or 20 on STN) -->
           <div id="gauges-grid" class="gauges-grid"></div>
         </section>
@@ -288,9 +296,18 @@
               <p class="subtext">Choose up to <span id="pid-cap-label">10</span> gauges for your dashboard. <span id="supported-count-label">Supported-PID scan: not run yet.</span></p>
             </div>
             <div class="view-header-actions">
+              <button id="vars-view-dash-btn" class="btn btn-primary" type="button">View dashboard →</button>
               <button id="rescan-supported-btn" class="btn btn-secondary" type="button">Rescan supported PIDs</button>
               <button class="btn btn-subtle btn-sm guide-help-btn" data-guide-chapter="variables" type="button" aria-label="Open Variables field guide">Guide ?</button>
             </div>
+          </div>
+
+          <!-- Active Toggled PIDs Bar -->
+          <div id="variables-dash-bar" class="panel variables-dash-bar">
+            <div class="variables-dash-head">
+              <span id="vars-dash-count" class="muted-meta tabular">On dashboard: 0 / 10</span>
+            </div>
+            <div id="vars-dash-chips" class="pid-chip-list"></div>
           </div>
 
           <div class="filter-toolbar">

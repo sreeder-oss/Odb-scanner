@@ -58,7 +58,6 @@ import {
   AI_PROVIDERS,
   SYSTEM_PROMPT_BASE,
   buildAiPairingUrl,
-  buildCompactStatsTable,
   buildSessionContextObject,
   clearAiKey,
   clearAllAiStorage,
@@ -421,6 +420,12 @@ function getTotalDtcCount() {
 }
 
 function updateNavBadges() {
+  const dashBadge = $('nav-badge-dashboard');
+  if (dashBadge) {
+    const dashCount = getEffectiveDashboardPids().length;
+    dashBadge.textContent = String(dashCount);
+    dashBadge.classList.toggle('hidden', dashCount === 0);
+  }
   const dtcBadge = $('nav-badge-dtcs');
   const dtcTotal = getTotalDtcCount();
   if (dtcBadge) {
@@ -1458,7 +1463,10 @@ function createGaugeCardElement(pidId, meta) {
         <div class="gauge-name"><span class="gauge-name-text"></span><span class="gauge-status-pill hidden"></span></div>
         ${tagLine}
       </div>
-      <button class="gauge-help-btn" type="button" aria-label="What does ${escapeHtml(meta.shortName)} mean?">?</button>
+      <div class="gauge-card-actions">
+        <button class="gauge-help-btn" type="button" aria-label="What does ${escapeHtml(meta.shortName)} mean?">?</button>
+        <button class="gauge-help-btn gauge-remove-btn" type="button" aria-label="Remove ${escapeHtml(meta.shortName)} from dashboard" title="Remove from dashboard">×</button>
+      </div>
     </div>
     <div class="gauge-value-row">
       <span class="gauge-value">—</span>
@@ -1487,6 +1495,15 @@ function createGaugeCardElement(pidId, meta) {
     );
   });
 
+  card.querySelector('.gauge-remove-btn').addEventListener('click', () => {
+    state.dashboardPids = state.dashboardPids.filter((id) => id !== pidId);
+    state.chartPids = state.chartPids.filter((id) => id !== pidId);
+    state.activePresetId = 'custom';
+    persistProfileAndLayout();
+    renderDashboard();
+    if (state.activeView === 'variables') renderVariables();
+  });
+
   card.querySelector('.plot-toggle-btn').addEventListener('click', () => {
     const idx = state.chartPids.indexOf(pidId);
     if (idx !== -1) {
@@ -1505,7 +1522,7 @@ function createGaugeCardElement(pidId, meta) {
   return card;
 }
 
-function patchGaugeCardElement(card, pidId, meta) {
+function patchGaugeCardElement(card, pidId, meta, isLive = true) {
   const rawVal = state.liveValues[pidId];
   const disp = formatDisplayValue(meta, rawVal, state.settings.useImperial);
   const cachedUnit = getCachedPidUnit(meta, state.settings.useImperial);
@@ -1515,6 +1532,7 @@ function patchGaugeCardElement(card, pidId, meta) {
   const maxText = maxVal !== undefined ? formatDisplayValue(meta, maxVal, state.settings.useImperial).text : '—';
 
   const severity = evaluateGaugeSeverity(pidId, rawVal);
+  card.classList.toggle('gauge-preview', !isLive && rawVal === undefined);
   card.classList.toggle('gauge-warn', severity.level === 'warn');
   card.classList.toggle('gauge-crit', severity.level === 'crit');
 
@@ -1554,7 +1572,9 @@ function patchGaugeCardElement(card, pidId, meta) {
     }
   }
 
-  const minMaxText = `min ${minText} / max ${maxText}`;
+  const minMaxText = !isLive && rawVal === undefined
+    ? `${pidId} · ${disp.displayMin.toFixed(0)}–${disp.displayMax.toFixed(0)}`
+    : `min ${minText} / max ${maxText}`;
   const minMaxEl = card.querySelector('.gauge-minmax');
   if (minMaxEl && minMaxEl.textContent !== minMaxText) minMaxEl.textContent = minMaxText;
 
@@ -1685,18 +1705,27 @@ function renderDashboard() {
   renderDriveScriptCard();
   renderCvtChecklistCard('cvt-checklist-card');
 
-  // In-place differential Gauge Cards update (preserves DOM nodes, focus, and mid-tap clicks on 500ms/1Hz ticks)
+  // Always render toggled PIDs dashboard (preview when idle, live telemetry when connected/simulating)
   const grid = $('gauges-grid');
   if (!isLive) {
-    grid.innerHTML = '';
-    grid.dataset.pidKey = '';
     $('chart-panel').classList.add('hidden');
-    return;
   }
 
   const pidsToShow = getEffectiveDashboardPids().filter((id) => state.pidMap.has(id));
-  const nextPidKey = pidsToShow.join(',');
+  const countLabel = $('dash-pid-count-label');
+  if (countLabel) {
+    countLabel.textContent = isLive
+      ? `${pidsToShow.length} / ${state.pidCap} live`
+      : `${pidsToShow.length} / ${state.pidCap} toggled · connect to stream`;
+  }
 
+  if (pidsToShow.length === 0) {
+    grid.innerHTML = '<div class="panel" style="grid-column:1/-1;"><p class="subtext">No PIDs toggled onto the dashboard yet. Tap <strong>+ Toggle PIDs</strong> above to choose gauges.</p></div>';
+    grid.dataset.pidKey = '__empty__';
+    return;
+  }
+
+  const nextPidKey = pidsToShow.join(',');
   if (grid.dataset.pidKey !== nextPidKey) {
     grid.innerHTML = '';
     for (const pidId of pidsToShow) {
@@ -1713,11 +1742,13 @@ function renderDashboard() {
     if (!meta) continue;
     const card = grid.querySelector(`.gauge-card[data-pid="${CSS.escape(pidId)}"]`);
     if (card) {
-      patchGaugeCardElement(card, pidId, meta);
+      patchGaugeCardElement(card, pidId, meta, isLive);
     }
   }
 
-  updateChart();
+  if (isLive) {
+    updateChart();
+  }
 }
 
 // Variables Catalog View
@@ -1730,12 +1761,46 @@ function getSupportTag(pid) {
     : { text: 'not reported', cls: 'support-no' };
 }
 
+function renderVariablesDashBar() {
+  const countEl = $('vars-dash-count');
+  const chipsEl = $('vars-dash-chips');
+  if (!chipsEl) return;
+
+  const activePids = getEffectiveDashboardPids().filter((id) => state.pidMap.has(id));
+  if (countEl) {
+    countEl.textContent = `On dashboard: ${activePids.length} / ${state.pidCap}`;
+  }
+  chipsEl.innerHTML = '';
+  if (activePids.length === 0) {
+    chipsEl.innerHTML = '<span class="muted-meta">No PIDs selected yet — tap Add below.</span>';
+    return;
+  }
+  for (const pidId of activePids) {
+    const meta = state.pidMap.get(pidId);
+    const chip = document.createElement('span');
+    chip.className = 'pid-chip';
+    chip.innerHTML = `<span></span><button class="pid-chip-remove" type="button" aria-label="Remove ${escapeHtml(meta?.shortName || pidId)}">×</button>`;
+    chip.querySelector('span').textContent = meta ? meta.shortName : pidId;
+    chip.querySelector('button').addEventListener('click', () => {
+      state.dashboardPids = state.dashboardPids.filter((id) => id !== pidId);
+      state.chartPids = state.chartPids.filter((id) => id !== pidId);
+      state.activePresetId = 'custom';
+      persistProfileAndLayout();
+      updateNavBadges();
+      renderVariables();
+    });
+    chipsEl.appendChild(chip);
+  }
+}
+
 function renderVariables() {
   $('pid-cap-label').textContent = String(state.pidCap);
   $('supported-count-label').textContent =
     state.supportedPids === null
       ? 'Supported-PID scan: not run yet.'
       : `Supported-PID scan: ${state.supportedPids.size} Mode 01 PIDs reported by your car.`;
+
+  renderVariablesDashBar();
 
   const list = $('variables-list');
   list.innerHTML = '';
@@ -1795,6 +1860,7 @@ function renderVariables() {
       }
       state.activePresetId = 'custom';
       persistProfileAndLayout();
+      updateNavBadges();
       renderVariables();
     });
     list.appendChild(row);
@@ -3603,7 +3669,9 @@ function bindEvents() {
     });
   });
 
-  // Variables View Filters
+  // Variables View Filters & Dashboard shortcuts
+  $('dash-edit-pids-btn')?.addEventListener('click', () => switchView('variables'));
+  $('vars-view-dash-btn')?.addEventListener('click', () => switchView('dashboard'));
   $('var-search-input').addEventListener('input', (e) => {
     state.varFilterText = e.target.value;
     renderVariables();
