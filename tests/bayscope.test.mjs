@@ -134,3 +134,96 @@ test('gauge helpers flag thresholds, identify bipolar fuel trims, and sync drive
   assert.match(formatDriveScriptText('Hold 15–25 mph steady', false), /24–40 km\/h \(15–25 mph\)/);
   assert.match(formatDriveScriptText('At coolant 80 °C+', true), /176 °F\+ \(80 °C\+\)/);
 });
+
+test('diagnostics module segments operating regimes and pairs correlated anomalies', async () => {
+  const { detectTelemetryAnomalies, segmentOperatingRegimes } = await import('../js/diagnostics.js');
+  const pidMap = new Map([
+    ['0105', { shortName: 'ECT', unit: '°C', decimals: 0 }],
+    ['0106', { shortName: 'STFT1', unit: '%', decimals: 1 }],
+    ['010C', { shortName: 'RPM', unit: 'rpm', decimals: 0 }],
+    ['010D', { shortName: 'SPD', unit: 'km/h', decimals: 0 }],
+    ['0142', { shortName: 'VOLT', unit: 'V', decimals: 2 }],
+  ]);
+  const t0 = 1_000_000;
+  const records = [
+    { ts: t0, values: { '0105': 40, '010C': 1100, '010D': 0, '0106': 2.0, '0142': 14.1 } },
+    { ts: t0 + 1000, values: { '0105': 88, '010C': 720, '010D': 0, '0106': 18.5, '0142': 12.1 } },
+    { ts: t0 + 2000, values: { '0105': 89, '010C': 980, '010D': 0, '0106': 19.2, '0142': 12.0 } },
+    { ts: t0 + 3000, values: { '0105': 90, '010C': 2100, '010D': 65, '0106': 1.5, '0142': 14.2 } },
+  ];
+
+  const regimes = segmentOperatingRegimes(records, pidMap);
+  assert.equal(regimes.cold_start.samples, 1);
+  assert.equal(regimes.warm_idle.samples, 2);
+  assert.equal(regimes.cruise.samples, 1);
+  assert.ok(regimes.warm_idle.stats['0106'].avg > 18);
+
+  const anomalies = detectTelemetryAnomalies(records, pidMap, { maxAnomalies: 5 });
+  assert.ok(anomalies.length >= 1);
+  assert.equal(anomalies.some((a) => a.correlated), true);
+  assert.match(anomalies.map((a) => a.summary).join(' '), /STFT|sag|RPM/);
+});
+
+test('ai-actions strips fenced JSON blocks and enforces strict allowlists', async () => {
+  const { extractAiActions } = await import('../js/ai-actions.js');
+  const raw = [
+    'Looks like a vacuum leak at idle.',
+    '```bayscope-action',
+    '{"action":"toggle_pids","pids":["0106","0107","BAD!"],"label":"Watch Trims"}',
+    '```',
+    '```bayscope-action',
+    '{"action":"delete_everything","label":"Nope"}',
+    '```',
+    '```bayscope-action',
+    '{not valid json',
+    '```',
+  ].join('\n');
+
+  const { cleanText, actions } = extractAiActions(raw, {
+    validPidIds: new Set(['0106', '0107']),
+  });
+  assert.equal(cleanText, 'Looks like a vacuum leak at idle.');
+  assert.equal(actions.length, 1);
+  assert.deepEqual(actions[0], {
+    action: 'toggle_pids',
+    pids: ['0106', '0107'],
+    label: 'Watch Trims',
+  });
+});
+
+test('Mode 02 freeze-frame and Mode 06 CAN parsers decode responses safely', async () => {
+  const {
+    parseFreezeFrameDtc,
+    parseFreezeFrameResponse,
+    parseMode06Response,
+  } = await import('../js/obd-parser.js');
+  assert.equal(parseFreezeFrameDtc('42 02 00 01 71'), 'P0171');
+  assert.deepEqual(parseFreezeFrameResponse('42 05 00 81', '0105'), [0x81]);
+  assert.equal(parseFreezeFrameDtc('NO DATA'), null);
+
+  const m6 = parseMode06Response('46 21 80 0B 00 B4 00 00 00 8C');
+  assert.equal(m6.length, 1);
+  assert.equal(m6[0].mid, '0x21');
+  assert.equal(m6[0].tid, '0x80');
+  assert.equal(m6[0].value, 180);
+  assert.equal(m6[0].max, 140);
+  assert.equal(m6[0].passed, false);
+});
+
+test('history summary builder creates compact capped VIN-keyed snapshots', async () => {
+  const { buildCompactDriveSummary } = await import('../js/history.js');
+  const summary = buildCompactDriveSummary({
+    vehicleKey: 'vin:JTEBU5JR5K5642190',
+    vin: 'JTEBU5JR5K5642190',
+    durationS: 120.5,
+    sampleCount: 240,
+    dtcs: { stored: ['P0420'], pending: [], permanent: [] },
+    stats: [{ pidHex: '0105', shortName: 'ECT', unit: '°C', decimals: 0, avg: 88.4, min: 42, max: 92 }],
+    anomalies: [{ severity: 'warn', atSec: 45, summary: 'STFT +16.2%' }],
+  });
+  assert.equal(summary.vehicleKey, 'vin:JTEBU5JR5K5642190');
+  assert.deepEqual(summary.dtcs.stored, ['P0420']);
+  assert.equal(summary.pidAvgs['0105'].avg, 88);
+  assert.equal(summary.anomalies.length, 1);
+});
+

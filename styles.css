@@ -1954,3 +1954,18 @@ code {
   }
 }
 
+/* Confirmable AI Action Chips */
+.ai-action-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-action-chip {
+  font-size: 0.78rem;
+}
+
+

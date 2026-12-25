@@ -3,6 +3,8 @@
 // Never hardcodes or logs API keys.
 
 import { computeBaselineComparison, extractMarkedMomentWindows } from './export.js';
+import { detectTelemetryAnomalies, segmentOperatingRegimes } from './diagnostics.js';
+import { AI_ACTION_INSTRUCTIONS } from './ai-actions.js';
 
 export const AI_PROVIDERS = {
   anthropic: {
@@ -44,7 +46,8 @@ export const AI_PROVIDERS = {
 };
 
 export const SYSTEM_PROMPT_BASE =
-  "You are BayScope's diagnostic assistant. You receive OBD-II session context from a web app talking to an ELM327 adapter. Use only the data provided. Be explicit about uncertainty: OBD data points toward causes but does not prove them, and short drives can miss intermittent faults. Never dismiss CVT judder or shudder symptoms as 'no action needed' merely because zero DTCs are stored — evaluate RPM/speed stability, STFT oscillations, timing stability, and fluid service history (genuine NS-3 spec, temperature-controlled level check, TCM adaptation reset). When a savedVehicleBaseline is present, explicitly compare current metrics against the baseline. When the user is evaluating a used car, focus on risk, inspection items, seller questions, negotiation points, and walk-away triggers. When the user is troubleshooting their own vehicle, rank likely causes with the data that supports or argues against each, give next diagnostic steps cheapest and most informative first, and say whether it looks safe to keep driving. Be concise and avoid repeating the whole context back. Never invent PID values that were not provided.";
+  "You are BayScope's diagnostic assistant. You receive OBD-II session context from a web app talking to an ELM327 adapter. Use only the data provided. Be explicit about uncertainty: OBD data points toward causes but does not prove them, and short drives can miss intermittent faults. Never dismiss CVT judder or shudder symptoms as 'no action needed' merely because zero DTCs are stored — evaluate RPM/speed stability, STFT oscillations, timing stability, and fluid service history (genuine NS-3 spec, temperature-controlled level check, TCM adaptation reset). When a savedVehicleBaseline is present, explicitly compare current metrics against the baseline. When operatingRegimes, detectedAnomalies, freezeFrame, mode06Tests, or recentDriveHistory are present, use them to distinguish idle vs cruise vs cold-start behavior and multi-drive trends. When the user is evaluating a used car, focus on risk, inspection items, seller questions, negotiation points, and walk-away triggers. When the user is troubleshooting their own vehicle, rank likely causes with the data that supports or argues against each, give next diagnostic steps cheapest and most informative first, and say whether it looks safe to keep driving. Be concise and avoid repeating the whole context back. Never invent PID values that were not provided. " +
+  AI_ACTION_INSTRUCTIONS;
 
 const KEY_PROVIDER = 'bayscope_ai_provider_v1';
 const KEY_MODEL = 'bayscope_ai_model_v1';
@@ -406,6 +409,7 @@ export function buildSessionContextObject({
   pidMap,
   records,
   stats,
+  recentDriveHistory = [],
   isSimulated,
 }) {
   const t0 = records.length > 0 ? records[0].ts : Date.now();
@@ -488,6 +492,9 @@ export function buildSessionContextObject({
       }))
     : null;
 
+  const operatingRegimes = segmentOperatingRegimes(records, pidMap);
+  const detectedAnomalies = detectTelemetryAnomalies(records, pidMap, { maxAnomalies: 5 });
+
   return {
     simulatedData: Boolean(isSimulated),
     sessionPurpose: sessionPurpose === 'buying' ? 'evaluating a used car' : 'own-vehicle troubleshooting',
@@ -532,12 +539,16 @@ export function buildSessionContextObject({
       pending: mapDtcs(vehicleInfo.dtcs?.pending, vehicleInfo.dtcDescriptions || {}),
       permanent: mapDtcs(vehicleInfo.dtcs?.permanent, vehicleInfo.dtcDescriptions || {}),
     },
+    freezeFrame: vehicleInfo.freezeFrame || null,
+    mode06Tests: Array.isArray(vehicleInfo.mode06Tests) ? vehicleInfo.mode06Tests : [],
     recording: {
       sampleCount: records.length,
       duration_s: durationS,
     },
     activeDashboardPids: activeDashboard,
     sessionStatsPerPid: sessionStats,
+    operatingRegimes,
+    detectedAnomalies,
     savedVehicleBaseline: baseline
       ? {
           label: baseline.label || 'Known-good baseline',
@@ -546,6 +557,7 @@ export function buildSessionContextObject({
           comparisons: baselineComparisons,
         }
       : null,
+    recentDriveHistory: Array.isArray(recentDriveHistory) ? recentDriveHistory : [],
     markedMoments,
     markedMomentWindows,
   };

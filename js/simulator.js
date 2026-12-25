@@ -149,6 +149,25 @@ export class VehicleSimulator {
       timeWithMil: stored.length > 0 ? 215 : 0,
       timeSinceClear: cleared ? 0 : (s.recentClear ? 18 : 2410),
       dtcs: { stored, pending, permanent },
+      freezeFrame: stored.length > 0
+        ? {
+            dtc: stored[0],
+            values: {
+              '0105': s.id === 'thermostat_p0128' ? 67 : 89,
+              '0104': s.id === 'trans_p0730' ? 74 : 31,
+              '0106': s.id === 'lean_vacuum' ? 17.2 : s.id === 'misfire_p0303' ? -7.8 : 1.5,
+              '0107': s.id === 'lean_vacuum' ? 14.8 : s.id === 'misfire_p0303' ? -4.2 : 1.2,
+              '010C': s.id === 'misfire_p0303' ? 690 : 1850,
+              '010D': s.id === 'lean_vacuum' ? 0 : 54,
+              '010E': s.id === 'misfire_p0303' ? 5.5 : 19.5,
+            },
+          }
+        : null,
+      mode06Tests: s.id === 'cat_p0420'
+        ? [{ mid: '0x21', tid: '0x80', uasid: '0x0B', value: 180, min: 0, max: 140, passed: false }]
+        : s.id === 'misfire_p0303'
+          ? [{ mid: '0xA4', tid: '0x0B', uasid: '0x24', value: 42, min: 0, max: 20, passed: false }]
+          : [],
     };
   }
 

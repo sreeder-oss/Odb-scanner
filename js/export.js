@@ -4,6 +4,13 @@
 // AI-sized downsampling (~1-2 Hz, capped at 600 rows, preserving marked events),
 // Baseline comparisons, and AI Diagnosis Prompt Builder.
 
+import {
+  detectTelemetryAnomalies,
+  formatAnomaliesForText,
+  formatRegimesForText,
+  segmentOperatingRegimes,
+} from './diagnostics.js';
+
 // Slow-moving or steady-state PIDs where consecutive identical values are normal
 // (temperatures, baro, fuel level, learned LTFT, battery voltage, hybrid SOC, run-time counters).
 const SLOW_MOVING_PIDS = new Set([
@@ -323,6 +330,8 @@ export function buildAiDiagnosticPayload({
   }
 
   const stats = computeSessionStats(records, recordedPidIds, pidMap);
+  const regimes = segmentOperatingRegimes(records, pidMap);
+  const anomalies = detectTelemetryAnomalies(records, pidMap, { maxAnomalies: 5 });
   const eventWindows = extractMarkedMomentWindows(records, recordedPidIds, pidMap, {
     windowBeforeSec,
     windowAfterSec,
@@ -352,11 +361,17 @@ export function buildAiDiagnosticPayload({
     '## Whole-Drive Summary',
     ...statLines,
     '',
+    '## Operating Regimes',
+    formatRegimesForText(regimes),
+    '',
+    '## Automated Anomalies',
+    formatAnomaliesForText(anomalies),
+    '',
     '## Marked Moments (Context Windows)',
     ...windowLines,
   ].join('\n');
 
-  return { stats, eventWindows, summaryText };
+  return { stats, regimes, anomalies, eventWindows, summaryText };
 }
 
 export function downsampleRecordsForAi(records, { targetHz = 1.5, maxRows = 600 } = {}) {
@@ -703,6 +718,12 @@ export function buildCsvContent({
     lines.push(`# Session End MIL / DTCs: ${endDesc}`);
   }
   lines.push(`# Readiness Monitors: ${readinessSummary}`);
+  if (vehicleInfo?.freezeFrame?.dtc) {
+    const ffVals = Object.entries(vehicleInfo.freezeFrame.values || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+    lines.push(`# Freeze Frame (Mode 02, ${vehicleInfo.freezeFrame.dtc}): ${ffVals || 'Available'}`);
+  }
   lines.push(`# Distance Since Clear (km): ${vehicleInfo?.distanceSinceClear ?? 'Unknown'}`);
   lines.push(`# Warm-ups Since Clear: ${vehicleInfo?.warmupsSinceClear ?? 'Unknown'}`);
   lines.push(`# Distance With MIL On (km): ${vehicleInfo?.distanceWithMil ?? 'Unknown'}`);
@@ -858,6 +879,12 @@ export function buildAiPrompt({
     lines.push(`Session End Snapshot: ${formatDtcSnapshotSummary(vehicleInfo)}`);
   }
   lines.push(`Readiness Monitors: ${readinessLine}`);
+  if (vehicleInfo?.freezeFrame?.dtc) {
+    const ffVals = Object.entries(vehicleInfo.freezeFrame.values || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ');
+    lines.push(`Freeze Frame (Mode 02, ${vehicleInfo.freezeFrame.dtc}): ${ffVals || 'Available'}`);
+  }
   lines.push(`Distance / Warm-ups since codes cleared: ${vehicleInfo?.distanceSinceClear ?? 'Unknown'} km / ${vehicleInfo?.warmupsSinceClear ?? 'Unknown'} warm-ups`);
   lines.push(`Session Length: ${workingRecords.length} active samples over ${durationS}s (~${samplingRateHz ? samplingRateHz.toFixed(2) : '0.00'} Hz)${trimmedCount > 0 ? ` [trimmed ${trimmedCount} empty trailing rows after ${activeCutoffSec}s]` : ''}`);
   if (pidHealthTracker?.toSummaryString) {

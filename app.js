@@ -96,6 +96,23 @@ import {
   evaluateGaugeSeverity,
   formatDriveScriptText,
 } from './js/gauge-helpers.js';
+import { extractAiActions } from './js/ai-actions.js';
+import {
+  detectTelemetryAnomalies,
+  formatAnomaliesForText,
+  formatRegimesForText,
+  segmentOperatingRegimes,
+} from './js/diagnostics.js';
+import {
+  buildCompactDriveSummary,
+  getDriveHistoryForVehicle,
+  saveDriveSummary,
+} from './js/history.js';
+import {
+  parseFreezeFrameDtc,
+  parseFreezeFrameResponse,
+  parseMode06Response,
+} from './js/obd-parser.js';
 
 const SETTINGS_KEY = 'bayscope_settings_v1';
 const PROFILE_KEY = 'bayscope_active_profile_v1';
@@ -707,6 +724,9 @@ function getCaptureModePids() {
 }
 
 function newSession() {
+  if (state.records.length >= 10) {
+    archiveCurrentDriveSummary().catch(() => {});
+  }
   state.records = [];
   state.sessionMin = {};
   state.sessionMax = {};
@@ -4025,6 +4045,48 @@ function bindEvents() {
     $('cancel-attach-csv-btn').addEventListener('click', closeModal);
   });
 
+  $('ai-mechanic-brief-btn')?.addEventListener('click', async () => {
+    const brief = buildMechanicBriefText();
+    await copyText(brief, 'Mechanic brief copied to clipboard');
+    archiveCurrentDriveSummary().catch(() => {});
+  });
+
+  // Progressive-enhancement voice input (hidden automatically when unsupported)
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const voiceBtn = $('ai-voice-btn');
+  if (SpeechRec && voiceBtn) {
+    voiceBtn.classList.remove('hidden');
+    let activeRec = null;
+    voiceBtn.addEventListener('click', () => {
+      if (activeRec) {
+        activeRec.stop();
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      activeRec = rec;
+      voiceBtn.textContent = 'Stop';
+      rec.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript || '';
+        const input = $('ai-chat-input');
+        if (input && transcript) {
+          input.value = input.value ? `${input.value} ${transcript}` : transcript;
+          input.focus();
+        }
+      };
+      rec.onerror = () => {
+        showToast('Voice input could not capture speech.', 'warn');
+      };
+      rec.onend = () => {
+        activeRec = null;
+        voiceBtn.textContent = 'Mic';
+      };
+      rec.start();
+    });
+  }
+
   document.querySelectorAll('.ai-preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const presetPrompts = {
@@ -4276,6 +4338,157 @@ function renderAiSettings() {
   }
 }
 
+// Execute a user-confirmed BayScope AI action chip (never auto-executed)
+async function executeAiAction(action) {
+  if (!action || !action.action) return;
+  try {
+    if (action.action === 'toggle_pids' && Array.isArray(action.pids)) {
+      const valid = action.pids.filter((id) => state.pidMap.has(id));
+      if (valid.length === 0) {
+        showToast('No matching PIDs found for this vehicle.', 'warn');
+        return;
+      }
+      state.activePids = valid;
+      const comboKey = getComboKey(state.profile.mfrId, state.profile.engineId, state.profile.transId);
+      saveComboLayout(comboKey, valid, valid.slice(0, 2));
+      renderGauges();
+      renderVariablesList();
+      updateNavBadges();
+      showToast(`Dashboard updated: ${valid.length} PIDs`, 'ok');
+    } else if (action.action === 'switch_profile' && action.profileId) {
+      applyPreset(action.profileId);
+      showToast(`Switched profile to ${action.label}`, 'ok');
+    } else if (action.action === 'mark_moment') {
+      markMomentLabel(action.note || 'AI-flagged moment');
+    } else if (action.action === 'read_dtcs') {
+      $('read-dtcs-btn')?.click();
+    } else if (action.action === 'read_freeze_frame') {
+      await readFreezeFrameAndMode06();
+    } else if (action.action === 'save_baseline') {
+      saveCurrentAsBaseline();
+    }
+  } catch (err) {
+    showToast(`Action failed: ${err?.message || err}`, 'error');
+  }
+}
+
+async function readFreezeFrameAndMode06() {
+  if (state.mode === 'sim' && state.simulator) {
+    const info = state.simulator.getInfo();
+    state.vehicleInfo.freezeFrame = info.freezeFrame || null;
+    state.vehicleInfo.mode06Tests = info.mode06Tests || [];
+    showToast(
+      info.freezeFrame
+        ? `Simulated Freeze Frame read (${info.freezeFrame.dtc})`
+        : 'No stored DTC freeze frame in current simulation.',
+      info.freezeFrame ? 'ok' : 'info'
+    );
+    return;
+  }
+  if (!state.elm || !state.elm.connected) {
+    showToast('Connect an OBD-II adapter or start the simulator first.', 'warn');
+    return;
+  }
+  try {
+    const ffDtcRaw = await state.elm.sendCommand('020200', { timeoutMs: 3500 });
+    const ffDtc = parseFreezeFrameDtc(ffDtcRaw);
+    const ffValues = {};
+    if (ffDtc) {
+      for (const pid of ['0105', '0104', '0106', '0107', '010C', '010D', '010E']) {
+        const meta = state.pidMap.get(pid);
+        if (!meta) continue;
+        try {
+          const raw = await state.elm.sendCommand(`02${pid.slice(-2)}00`, { timeoutMs: 2500 });
+          const bytes = parseFreezeFrameResponse(raw, pid);
+          if (bytes) {
+            const val = meta.decode(bytes);
+            if (Number.isFinite(val)) ffValues[pid] = Number(val.toFixed(meta.decimals ?? 1));
+          }
+        } catch {}
+      }
+      state.vehicleInfo.freezeFrame = { dtc: ffDtc, values: ffValues };
+      showToast(`Freeze Frame loaded for ${ffDtc}`, 'ok');
+    } else {
+      state.vehicleInfo.freezeFrame = null;
+      showToast('No Mode 02 Freeze Frame stored by ECU.', 'info');
+    }
+
+    try {
+      const m6Raw = await state.elm.sendCommand('0601', { timeoutMs: 3500 });
+      state.vehicleInfo.mode06Tests = parseMode06Response(m6Raw);
+    } catch {
+      state.vehicleInfo.mode06Tests = [];
+    }
+  } catch (err) {
+    showToast(`Freeze Frame read failed: ${err?.message || err}`, 'warn');
+  }
+}
+
+function getCurrentVehicleHistoryKey() {
+  return state.vehicleInfo?.vin
+    ? `vin:${state.vehicleInfo.vin}`
+    : getComboKey(state.profile.mfrId, state.profile.engineId, state.profile.transId);
+}
+
+async function archiveCurrentDriveSummary() {
+  if (!state.records || state.records.length < 10) return;
+  const payload = getExportPayload();
+  const stats = computeSessionStats(payload.records, payload.recordedPidIds, state.pidMap);
+  const anomalies = detectTelemetryAnomalies(payload.records, state.pidMap, { maxAnomalies: 5 });
+  const durationS = payload.records.length > 1
+    ? Number(((payload.records[payload.records.length - 1].ts - payload.records[0].ts) / 1000).toFixed(1))
+    : 0;
+  const summary = buildCompactDriveSummary({
+    vehicleKey: getCurrentVehicleHistoryKey(),
+    vin: state.vehicleInfo?.vin || null,
+    profileLabel: payload.profileLabel,
+    durationS,
+    sampleCount: payload.records.length,
+    dtcs: state.vehicleInfo?.dtcs || null,
+    stats,
+    anomalies,
+    isSimulated: state.isSimulatedSession || state.mode === 'sim',
+  });
+  await saveDriveSummary(summary);
+}
+
+function buildMechanicBriefText() {
+  const payload = getExportPayload();
+  const stats = computeSessionStats(payload.records, payload.recordedPidIds, state.pidMap);
+  const regimes = segmentOperatingRegimes(payload.records, state.pidMap);
+  const anomalies = detectTelemetryAnomalies(payload.records, state.pidMap, { maxAnomalies: 5 });
+  const stored = state.vehicleInfo?.dtcs?.stored || [];
+  const pending = state.vehicleInfo?.dtcs?.pending || [];
+  const permanent = state.vehicleInfo?.dtcs?.permanent || [];
+  const notReady = (state.vehicleInfo?.monitors || []).filter((m) => !m.ready).map((m) => m.name);
+  const lastAssistant = [...state.aiMessages].reverse().find((m) => m.role === 'assistant' && !m.isError && m.content);
+  const lines = [
+    'BayScope OBD-II Mechanic Brief',
+    `Generated: ${new Date().toLocaleString()}`,
+    `Vehicle: ${payload.profileLabel}${state.vehicleInfo?.vin ? ` | VIN: ${state.vehicleInfo.vin}` : ''}`,
+    `Mode: ${payload.isSimulatedSession ? 'SIMULATED TEST DATA' : 'Real Adapter Capture'}`,
+    `MIL: ${state.vehicleInfo?.milOn ? 'ON' : 'OFF'} | Stored: ${stored.join(', ') || 'None'} | Pending: ${pending.join(', ') || 'None'} | Permanent: ${permanent.join(', ') || 'None'}`,
+    `Monitors Not Ready: ${notReady.join(', ') || 'All Ready'}`,
+    `Distance / Warm-ups Since Clear: ${state.vehicleInfo?.distanceSinceClear ?? '?'} km / ${state.vehicleInfo?.warmupsSinceClear ?? '?'}`,
+  ];
+  if (state.vehicleInfo?.freezeFrame?.dtc) {
+    const ff = Object.entries(state.vehicleInfo.freezeFrame.values || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ');
+    lines.push(`Freeze Frame (${state.vehicleInfo.freezeFrame.dtc}): ${ff}`);
+  }
+  lines.push('', 'Operating Regimes:', formatRegimesForText(regimes));
+  lines.push('', 'Automated Anomalies:', formatAnomaliesForText(anomalies));
+  if (stats.length > 0) {
+    lines.push('', 'Key PID Averages:', ...stats.slice(0, 10).map((s) => `- ${s.shortName} (${s.unit}): min ${s.min.toFixed(s.decimals)}, avg ${s.avg.toFixed(s.decimals)}, max ${s.max.toFixed(s.decimals)}`));
+  }
+  if (lastAssistant) {
+    const { cleanText } = extractAiActions(lastAssistant.content);
+    lines.push('', 'AI Summary Notes:', cleanText);
+  }
+  return lines.join('\n');
+}
+
 // Render AI Chat View
 function renderAiChatView() {
   const { provider, keys, privacyAck } = state.aiConfig;
@@ -4300,26 +4513,51 @@ function renderAiChatView() {
   const list = $('ai-chat-messages');
   list.innerHTML = '';
   if (state.aiMessages.length === 0) {
-    list.innerHTML = '<div class="chat-empty">Ask a diagnostic question or tap a preset above. Your vehicle profile, DTCs, live PIDs, min/avg/max stats, and marked moments are automatically included.</div>';
+    list.innerHTML = '<div class="chat-empty">Ask a diagnostic question or tap a preset above. Your vehicle profile, DTCs, operating regimes, detected anomalies, freeze frame, and marked moments are automatically included.</div>';
     return;
   }
+
+  const validPidIds = new Set(state.pidMap.keys());
+  const validProfileIds = new Set(getAllProfiles(state.customProfiles).map((p) => p.id));
 
   for (const msg of state.aiMessages) {
     const el = document.createElement('div');
     if (msg.isError) {
       el.className = 'chat-msg chat-msg-error';
+      el.textContent = msg.content || 'Error';
     } else if (msg.role === 'user') {
       el.className = 'chat-msg chat-msg-user';
+      el.textContent = msg.content || '';
     } else {
       el.className = 'chat-msg chat-msg-assistant';
+      const { cleanText, actions } = msg.streaming
+        ? { cleanText: msg.content || '', actions: [] }
+        : extractAiActions(msg.content || '', { validPidIds, validProfileIds });
+      el.textContent = cleanText || (msg.streaming ? '…' : '');
+      if (actions.length > 0) {
+        const chipRow = document.createElement('div');
+        chipRow.className = 'ai-action-chips';
+        for (const act of actions) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-secondary btn-sm ai-action-chip';
+          btn.textContent = act.label;
+          btn.addEventListener('click', () => {
+            btn.disabled = true;
+            btn.textContent = `${act.label} ✓`;
+            executeAiAction(act);
+          });
+          chipRow.appendChild(btn);
+        }
+        el.appendChild(chipRow);
+      }
     }
-    el.textContent = msg.content || (msg.streaming ? '…' : '');
     list.appendChild(el);
   }
   list.scrollTop = list.scrollHeight;
 }
 
-function buildFullSystemPromptForChat() {
+function buildFullSystemPromptForChat(recentDriveHistory = []) {
   const payload = getExportPayload();
   const { mfr, eng } = getEngineMeta(state.profile.mfrId, state.profile.engineId);
   const stats = computeSessionStats(payload.records, payload.recordedPidIds, state.pidMap);
@@ -4340,6 +4578,7 @@ function buildFullSystemPromptForChat() {
     pidMap: state.pidMap,
     records: state.records,
     stats,
+    recentDriveHistory,
     isSimulated: state.isSimulatedSession || state.mode === 'sim',
   });
   return `${SYSTEM_PROMPT_BASE}\n\nCurrent Session Context (JSON):\n${JSON.stringify(contextObj, null, 2)}`;
@@ -4382,7 +4621,8 @@ async function sendAiChatMessage(userQuestion) {
   state.aiAbortController = controller;
   renderAiChatView();
 
-  const systemPrompt = buildFullSystemPromptForChat();
+  const recentDriveHistory = await getDriveHistoryForVehicle(getCurrentVehicleHistoryKey(), 5).catch(() => []);
+  const systemPrompt = buildFullSystemPromptForChat(recentDriveHistory);
   const apiMessages = state.aiMessages
     .slice(0, -1)
     .filter((m) => !m.isError)

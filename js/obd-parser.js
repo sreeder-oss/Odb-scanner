@@ -391,3 +391,66 @@ export function parseDtcResponse(raw, modeHex) {
   }
   return Array.from(found);
 }
+
+// Parse Mode 02 (Freeze Frame) frame 00 DTC trigger (020200 -> 42 02 00 XX YY)
+export function parseFreezeFrameDtc(raw) {
+  if (!raw || hasObdError(raw)) return null;
+  const byteArrays = assembleLines(raw);
+  for (const arr of byteArrays) {
+    for (let i = 0; i + 4 < arr.length; i++) {
+      if (arr[i] === 0x42 && arr[i + 1] === 0x02 && arr[i + 2] === 0x00) {
+        return decodeDtcPair(arr[i + 3], arr[i + 4]);
+      }
+    }
+  }
+  return null;
+}
+
+// Parse Mode 02 (Freeze Frame) payload bytes for a given PID (e.g. "0105" -> request "020500")
+export function parseFreezeFrameResponse(raw, pidHex) {
+  if (!raw || hasObdError(raw)) return null;
+  const pidByte = parseInt(String(pidHex || '').slice(-2), 16);
+  if (!Number.isFinite(pidByte)) return null;
+  const byteArrays = assembleLines(raw);
+  for (const arr of byteArrays) {
+    for (let i = 0; i + 2 < arr.length; i++) {
+      if (arr[i] === 0x42 && arr[i + 1] === pidByte && arr[i + 2] === 0x00) {
+        const data = arr.slice(i + 3);
+        return data.length > 0 ? data : null;
+      }
+    }
+  }
+  return null;
+}
+
+// Parse basic CAN Mode 06 (On-Board Monitoring Test Results: 46 <MID> <TID> <UASID> <VAL_HI> <VAL_LO> <MIN_HI> <MIN_LO> <MAX_HI> <MAX_LO>)
+export function parseMode06Response(raw) {
+  if (!raw || hasObdError(raw)) return [];
+  const byteArrays = assembleLines(raw);
+  const results = [];
+  for (const arr of byteArrays) {
+    let idx = arr.indexOf(0x46);
+    if (idx === -1) continue;
+    // Step through 9-byte CAN Mode 06 records starting after 0x46
+    for (let i = idx + 1; i + 8 < arr.length; i += 9) {
+      const mid = arr[i];
+      const tid = arr[i + 1];
+      const uasid = arr[i + 2];
+      const value = (arr[i + 3] << 8) | arr[i + 4];
+      const min = (arr[i + 5] << 8) | arr[i + 6];
+      const max = (arr[i + 7] << 8) | arr[i + 8];
+      const passed = value >= min && value <= max;
+      results.push({
+        mid: `0x${mid.toString(16).padStart(2, '0').toUpperCase()}`,
+        tid: `0x${tid.toString(16).padStart(2, '0').toUpperCase()}`,
+        uasid: `0x${uasid.toString(16).padStart(2, '0').toUpperCase()}`,
+        value,
+        min,
+        max,
+        passed,
+      });
+    }
+  }
+  return results;
+}
+
