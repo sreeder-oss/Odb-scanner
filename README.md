@@ -40,6 +40,17 @@ Run the automated unit test suite (Node.js 20+ built-in test runner):
 node --test tests/*.test.mjs
 ```
 
+## Project Structure
+
+- `index.html`, `styles.css`, `app.js` — PWA shell, Dark/Daylight themes, views, and live polling loop
+- `js/dom.js` — shared DOM, modal/focus-trap, toast, status, and clipboard utilities
+- `js/gauge-helpers.js` — bipolar fuel-trim flags, threshold severity rules, and unit-synced drive scripts
+- `js/elm327.js`, `js/obd-parser.js`, `js/formula.js` — ELM327 transport, response parsing, and safe formula evaluator
+- `js/pids.js`, `js/profiles.js`, `js/simulator.js` — standard/calculated PIDs, diagnostic profiles, and offline simulator
+- `js/export.js`, `js/ai.js`, `js/qr.js`, `js/guide.js` — reorganized CSV/AI exports, BYOK AI chat, local QR pairing, and Field Guide
+- `tests/bayscope.test.mjs` — Node.js built-in unit tests (run automatically via `.github/workflows/ci.yml`)
+- `sw.js`, `manifest.webmanifest`, `404.html`, `icons/` — offline Service Worker shell and app assets
+
 ## Stack
 
 Plain ES-module HTML, CSS, and JavaScript. Chart.js via CDN. Offline Service Worker shell. Zero build step.

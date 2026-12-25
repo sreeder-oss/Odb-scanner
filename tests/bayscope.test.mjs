@@ -119,3 +119,18 @@ test('local QR generator produces valid SVG markup for pairing links', () => {
   assert.match(svg, /^<svg /);
   assert.match(svg, /<\/svg>$/);
 });
+
+test('gauge helpers flag thresholds, identify bipolar fuel trims, and sync drive script units', async () => {
+  const { BIPOLAR_PIDS, evaluateGaugeSeverity, formatDriveScriptText } = await import('../js/gauge-helpers.js');
+  assert.equal(BIPOLAR_PIDS.has('0106'), true);
+  assert.equal(BIPOLAR_PIDS.has('010C'), false);
+  assert.deepEqual(evaluateGaugeSeverity('0105', 110), { level: 'crit', label: 'HOT' });
+  assert.deepEqual(evaluateGaugeSeverity('0105', 103), { level: 'warn', label: 'WARM' });
+  assert.deepEqual(evaluateGaugeSeverity('0106', 22), { level: 'crit', label: 'LEAN' });
+  assert.deepEqual(evaluateGaugeSeverity('0106', -14), { level: 'warn', label: 'RICH' });
+  assert.deepEqual(evaluateGaugeSeverity('0142', 11.4), { level: 'crit', label: 'LOW V' });
+  assert.deepEqual(evaluateGaugeSeverity('0105', 88), { level: '', label: '' });
+
+  assert.match(formatDriveScriptText('Hold 15–25 mph steady', false), /24–40 km\/h \(15–25 mph\)/);
+  assert.match(formatDriveScriptText('At coolant 80 °C+', true), /176 °F\+ \(80 °C\+\)/);
+});

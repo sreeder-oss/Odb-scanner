@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bayscope-shell-v26';
+const CACHE_NAME = 'bayscope-shell-v27';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -6,6 +6,8 @@ const APP_SHELL_ASSETS = [
   './styles.css',
   './app.js',
   './manifest.webmanifest',
+  './js/dom.js',
+  './js/gauge-helpers.js',
   './js/formula.js',
   './js/obd-parser.js',
   './js/pids.js',

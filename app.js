@@ -75,6 +75,27 @@ import {
 } from './js/ai.js';
 import { renderQrCodeSvg } from './js/qr.js';
 import { GUIDE_CHAPTERS, VIEW_LABELS } from './js/guide.js';
+import {
+  $,
+  closeModal,
+  copyText,
+  escapeHtml,
+  getScrollBehavior,
+  isDrawerOpen,
+  isModalOpen,
+  openConfirmModal,
+  openModal,
+  restoreLastFocusedEl,
+  setLastFocusedEl,
+  setStatus,
+  showToast,
+  trapFocusKeydown,
+} from './js/dom.js';
+import {
+  BIPOLAR_PIDS,
+  evaluateGaugeSeverity,
+  formatDriveScriptText,
+} from './js/gauge-helpers.js';
 
 const SETTINGS_KEY = 'bayscope_settings_v1';
 const PROFILE_KEY = 'bayscope_active_profile_v1';
@@ -168,7 +189,6 @@ const state = {
   wakeLock: null,
   chart: null,
   deferredInstallPrompt: null,
-  lastFocusedEl: null,
 
   aiConfig: loadAiConfig(),
   aiMessages: [], // in-memory session only (clears on reload)
@@ -234,18 +254,6 @@ function persistProfileAndLayout() {
   saveComboLayout(combo, state.dashboardPids, state.chartPids);
 }
 
-// DOM Helper
-const $ = (id) => document.getElementById(id);
-
-function escapeHtml(val) {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function createEmptyVehicleInfo() {
   return {
     vin: null,
@@ -264,26 +272,6 @@ function createEmptyVehicleInfo() {
   };
 }
 
-function showToast(msg, variant = 'ok') {
-  const container = $('toast-container');
-  const el = document.createElement('div');
-  el.className = `toast toast-${variant}`;
-  el.textContent = msg;
-  container.appendChild(el);
-  setTimeout(() => {
-    el.remove();
-  }, 4200);
-}
-
-function setStatus(text, level = 'info', meta = '') {
-  const bar = $('status-bar');
-  bar.className = `status-bar status-${level}`;
-  $('status-text').textContent = text;
-  $('status-meta').textContent = meta;
-  const termState = $('term-state');
-  if (termState) termState.textContent = text;
-}
-
 function appendLog(entry) {
   state.logs.push(entry);
   if (state.logs.length > 500) state.logs.shift();
@@ -296,13 +284,6 @@ function appendLog(entry) {
   row.querySelector('.log-msg').textContent = entry.text;
   box.appendChild(row);
   box.scrollTop = box.scrollHeight;
-}
-
-function getScrollBehavior() {
-  try {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'auto';
-  } catch {}
-  return 'smooth';
 }
 
 function getEffectiveAiModel() {
@@ -342,77 +323,6 @@ function applyTheme(themeName) {
   }
 }
 
-function getFocusableElements(container) {
-  if (!container) return [];
-  return Array.from(
-    container.querySelectorAll(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    )
-  ).filter((el) => !el.classList.contains('hidden') && el.offsetParent !== null);
-}
-
-function trapFocusKeydown(e, container) {
-  if (e.key !== 'Tab') return;
-  const focusables = getFocusableElements(container);
-  if (focusables.length === 0) return;
-  const first = focusables[0];
-  const last = focusables[focusables.length - 1];
-  if (e.shiftKey && document.activeElement === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && document.activeElement === last) {
-    e.preventDefault();
-    first.focus();
-  }
-}
-
-function isModalOpen() {
-  return !$('modal-backdrop').classList.contains('hidden');
-}
-
-function isDrawerOpen() {
-  return $('nav-drawer').classList.contains('open');
-}
-
-function openModal(title, htmlContent) {
-  state.lastFocusedEl = document.activeElement;
-  $('modal-title').textContent = title;
-  $('modal-body').innerHTML = htmlContent;
-  const backdrop = $('modal-backdrop');
-  backdrop.classList.remove('hidden');
-  requestAnimationFrame(() => {
-    const closeBtn = $('modal-close-btn');
-    if (closeBtn) closeBtn.focus();
-  });
-}
-
-function closeModal() {
-  const backdrop = $('modal-backdrop');
-  if (backdrop.classList.contains('hidden')) return;
-  backdrop.classList.add('hidden');
-  const prev = state.lastFocusedEl;
-  state.lastFocusedEl = null;
-  if (prev && typeof prev.focus === 'function' && prev.isConnected) {
-    prev.focus();
-  }
-}
-
-function openConfirmModal({ title, message, confirmLabel = 'Confirm', confirmClass = 'btn-danger', onConfirm }) {
-  openModal(
-    title,
-    `<p>${escapeHtml(message)}</p>
-     <div class="inline-actions" style="margin-top:8px;">
-       <button id="confirm-action-btn" class="btn ${confirmClass}" type="button">${escapeHtml(confirmLabel)}</button>
-       <button id="cancel-action-btn" class="btn btn-subtle" type="button">Cancel</button>
-     </div>`
-  );
-  $('confirm-action-btn')?.addEventListener('click', () => {
-    closeModal();
-    onConfirm?.();
-  });
-  $('cancel-action-btn')?.addEventListener('click', closeModal);
-}
-
 function getTotalDtcCount() {
   const d = state.vehicleInfo?.dtcs;
   if (!d) return 0;
@@ -446,23 +356,6 @@ function syncFloatingAskAiBtn() {
   const hasContext = state.mode !== 'idle' || state.records.length > 0 || getTotalDtcCount() > 0;
   const shouldShow = state.activeView === 'dashboard' && hasContext;
   floatBtn.classList.toggle('hidden', !shouldShow);
-}
-
-async function copyText(text, successMsg) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(successMsg, 'ok');
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    showToast(successMsg, 'ok');
-  }
 }
 
 // Partial CSV auto-save on unexpected disconnect / clean detach
@@ -722,7 +615,7 @@ function renderGuideView() {
 }
 
 function openDrawer() {
-  state.lastFocusedEl = document.activeElement;
+  setLastFocusedEl(document.activeElement);
   $('nav-drawer').classList.add('open');
   $('drawer-backdrop').classList.remove('hidden');
   $('menu-toggle-btn').setAttribute('aria-expanded', 'true');
@@ -738,11 +631,7 @@ function closeDrawer() {
   $('drawer-backdrop').classList.add('hidden');
   $('menu-toggle-btn').setAttribute('aria-expanded', 'false');
   if (wasOpen) {
-    const prev = state.lastFocusedEl;
-    state.lastFocusedEl = null;
-    if (prev && typeof prev.focus === 'function' && prev.isConnected) {
-      prev.focus();
-    }
+    restoreLastFocusedEl();
   }
 }
 
@@ -1128,34 +1017,6 @@ function updateChart() {
   chart.update('none');
 }
 
-function formatDriveScriptText(text, useImperial) {
-  let out = String(text || '');
-  if (!useImperial) {
-    // Annotate mph ranges with km/h when user is viewing Metric gauges
-    out = out.replace(/(\d+)\s*[–-]\s*(\d+)\s*mph/gi, (_, a, b) => {
-      const ka = Math.round(Number(a) * 1.60934);
-      const kb = Math.round(Number(b) * 1.60934);
-      return `${ka}–${kb} km/h (${a}–${b} mph)`;
-    });
-    out = out.replace(/(?<!\()\b(\d+)\s*mph\b(?!\))/gi, (_, a) => {
-      const ka = Math.round(Number(a) * 1.60934);
-      return `${ka} km/h (${a} mph)`;
-    });
-  } else {
-    // Annotate °C values with °F when user is viewing Imperial gauges
-    out = out.replace(/(\d+)\s*[–-]\s*(\d+)\s*°C/g, (_, a, b) => {
-      const fa = Math.round(Number(a) * 9 / 5 + 32);
-      const fb = Math.round(Number(b) * 9 / 5 + 32);
-      return `${fa}–${fb} °F (${a}–${b} °C)`;
-    });
-    out = out.replace(/(?<!\()\b(\d+)\s*°C(\+?)/g, (_, a, plus) => {
-      const fa = Math.round(Number(a) * 9 / 5 + 32);
-      return `${fa} °F${plus} (${a} °C${plus})`;
-    });
-  }
-  return out;
-}
-
 function renderDriveScriptCard() {
   const card = $('drive-script-card');
   const list = $('drive-script-list');
@@ -1407,41 +1268,6 @@ function renderCvtChecklistCard(targetId) {
       });
     }
   }
-}
-
-const BIPOLAR_PIDS = new Set([
-  '0106',
-  '0107',
-  '0108',
-  '0109',
-  'CALC_TOTAL_FT_B1',
-  'CALC_TOTAL_FT_B2',
-]);
-
-function evaluateGaugeSeverity(pidHex, rawVal) {
-  if (rawVal === null || rawVal === undefined || !Number.isFinite(rawVal)) {
-    return { level: '', label: '' };
-  }
-  if (pidHex === '0105') {
-    if (rawVal >= 108) return { level: 'crit', label: 'HOT' };
-    if (rawVal >= 102) return { level: 'warn', label: 'WARM' };
-  } else if (pidHex === '0142') {
-    if (rawVal < 11.8 || rawVal > 15.2) return { level: 'crit', label: rawVal < 11.8 ? 'LOW V' : 'HIGH V' };
-    if (rawVal < 12.6 || rawVal > 14.8) return { level: 'warn', label: rawVal < 12.6 ? 'LOW V' : 'HIGH V' };
-  } else if (pidHex === '0106' || pidHex === '0107' || pidHex === '0108' || pidHex === '0109') {
-    if (Math.abs(rawVal) >= 20) return { level: 'crit', label: rawVal > 0 ? 'LEAN' : 'RICH' };
-    if (Math.abs(rawVal) >= 12) return { level: 'warn', label: rawVal > 0 ? 'LEAN' : 'RICH' };
-  } else if (pidHex === 'CALC_TOTAL_FT_B1' || pidHex === 'CALC_TOTAL_FT_B2') {
-    if (Math.abs(rawVal) >= 25) return { level: 'crit', label: rawVal > 0 ? 'LEAN' : 'RICH' };
-    if (Math.abs(rawVal) >= 15) return { level: 'warn', label: rawVal > 0 ? 'LEAN' : 'RICH' };
-  } else if (pidHex === '013C' || pidHex === '013D') {
-    if (rawVal >= 880) return { level: 'crit', label: 'HOT' };
-    if (rawVal >= 820) return { level: 'warn', label: 'HIGH' };
-  } else if (pidHex === '010C') {
-    if (rawVal >= 6200) return { level: 'crit', label: 'REDLINE' };
-    if (rawVal >= 5500) return { level: 'warn', label: 'HIGH' };
-  }
-  return { level: '', label: '' };
 }
 
 function createGaugeCardElement(pidId, meta) {
